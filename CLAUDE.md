@@ -182,6 +182,20 @@ next note went from 157 of 250 to 35 of 282 before the defer (the rest on the on
 
 ## Tabled — ideas for later (ask before starting)
 
+- **Player controls while it runs** (proposed 2026-11-29; the user, 2026-12-20: "table those changes for future
+  work"). Three builds: (1) a key reader for Windows' two-code keys. Today `_poll_hotkeys` passes the scan code after
+  msvcrt's 00 / E0 prefix on as a letter: PgDn = Q quits, Right = M forces MT-32 (twice: Voodoo), Down = P, Home = G,
+  Insert = R, Delete = S, F7-F9 = A / B / C, and a file dropped on the window types its path as hotkeys (a live bug,
+  fixed by this step alone). (2) Loading while it plays: a dropped file's path read as a path (Windows types it into
+  the console); O = the Windows Open dialog (multi-select) in a child process so playback never stalls; added songs go
+  to the end, the first starts if nothing plays; works in an `--input`-only session (the player made on the first
+  add) and `--play` with no files starts an empty one; Tab swaps the history box for the playlist (Up / Down, Enter
+  plays, Delete removes, Ctrl+Up / Down moves). (3) Jumping: Left / Right tap = 5 s, hold = a muted scan that plays
+  on release; PgUp / PgDn = the file's markers (FF 06), Home = the song's start. A jump chases the state through the
+  normal path (each channel's last program / bank, CCs, pitch bend, RPN / NRPN; SysEx kept to the last write per
+  address after the last reset), held notes are not struck again, lanes stay, Anima keeps the song's picks; test: a
+  jump to T leaves the units as playing to T does. A GUI only as its own process (in-process it competes with the
+  MIDI loop for time).
 - **EFX preset library**: named parameter sets per family + insert type (beyond the type's defaults).
 - **Parameter randomisation**: seed-driven values inside a floor/ceiling per parameter.
 - **More live parameter control**: the wah now follows the player (0.19.029), a file's set-and-left wah is played too (0.19.032, handed back on any later file EFX write), and rotary flips on held
