@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased (dev 1.0.012)
+## Unreleased (dev 1.0.013)
+
+- **Hammond GM-1000**: tag its output `:hammond` and it plays the song's drawbar, percussive and rock organ parts
+  (GM 17-19), and only those, through its own Leslie, so Anima spends no insert on the organ; `:gm1000` lets it play
+  other parts too. The mod wheel is the Leslie's lever, turned on a ramp of Duality's own (1.4 s up, 2 s down). With
+  Anima a held chord flips it, and the drawbars come from the band (rock, jazz, soul, pop, orchestra), the way the
+  part is played and the seed, changing between phrases. A song can ask for the unit: `duality: hammond`.
 
 - Anima mallet rolls (marimba, xylophone, dulcimer, steel drums) hold their note: the strokes stay at 90 % of the
   note's velocity and ease off only over the last two. They used to fade like the doubles and triplets (68 %, then

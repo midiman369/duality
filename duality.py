@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-VERSION = "1.0.012"
+VERSION = "1.0.013"
 
 
 """
@@ -129,6 +129,17 @@ Player (0.19.065) and multi-port songs (0.19.066)
     port plays on a lane: a router of its own with the same settings; the
     routing hotkeys reach the lanes, live input goes to port A's
 
+Hammond GM-1000 (1.0.013)
+  • --outs "GM-1000:hammond": the organ parts (GM 17-19) play there and nothing else does; ":gm1000" shares
+    the other parts as well. A song can ask for the unit: "duality: hammond"
+  • Its Leslie: slow to start with, CC1 is the lever (64 up = fast), 1.4 s up and 2 s down by Duality's own
+    ramp of the rotor speed. With Anima a chord that is long for the part, or the last before a rest, flips it
+  • Its drawbars: the file's organ, or with Anima a registration (tables_hammond) by the band's style, the way
+    the part is played and the seed; set between phrases, one per way of playing
+  • 32 voices (percussion and rock organ take two a note); its SysEx 40 ms apart; resets, master volume,
+    reverb type, part level / pan / key shift and half pedals translated, nothing else on its cable
+  • A song with the unit's own SysEx (F0 55 ...) plays there whole and untouched
+
 Record / log / panel
   • --record / W: type-1 SMF per IN and OUT (Ch1–Ch16 + SysEx) → recordings/
   • --log / --log-verbose → logs/duality-<stamp>.log, one per run and per
@@ -174,6 +185,9 @@ python duality.py --input duality \
   --outs "SCVA:gs+gm2" "SCVA2:gs+gm2" "SCVA3:gs+gm2" "SCVA4:gs+gm2" \
   --poly 32 32 32 32 --crucible --anima --log --record
 
+# Organ parts on a Hammond GM-1000, everything else on the SC-8850
+python duality.py --play song.mid --outs "SC-8850:8850" "GM-1000:hammond" --anima
+
 # Voodoo on two MT-32s
 python duality.py --input duality \
   --outs "MIDIMate 1:mt32" "MIDIMate 2:mt32" \
@@ -199,6 +213,7 @@ import random
 import math
 import random
 import threading
+from collections import deque
 from typing import List, Optional
 
 import mido
@@ -335,6 +350,9 @@ FORMAT_ALIASES = {
     "cm-32": "cm32",
     "cm64": "cm64",
     "cm-64": "cm64",
+    "hammond": "hammond",
+    "gm1000": "gm1000",
+    "gm-1000": "gm1000",
     "any": "any",
 }
 FORMAT_DISPLAY = {
@@ -350,6 +368,8 @@ FORMAT_DISPLAY = {
     "mt32": "MT-32",
     "cm32": "CM-32L",
     "cm64": "CM-64",
+    "hammond": "HAMMOND",
+    "gm1000": "GM-1000",
     "any": "ANY",
 }
 # LA-family outs (Roland MT-32 SysEx model 16h). A CM-64 is a CM-32L (LA parts on
@@ -386,6 +406,8 @@ def format_tags_label(tags) -> str:
     """Human label for a port capability set, e.g. GS+GM2."""
     if not tags or "any" in tags:
         return "ANY"
+    if "gm1000" in tags and tags <= {"gm", "gm1000"}:
+        return FORMAT_DISPLAY["gm1000"]
     order = ["gs", "gs8850", "gs8820", "gs88pro", "gs88", "gs55", "xg", "gm", "gm2", "mt32"]
     parts = [FORMAT_DISPLAY[t] for t in order if t in tags]
     for t in sorted(tags):
@@ -468,6 +490,16 @@ from tables_gs import (
     GS_EFX_PARAMS,
 )
 from tables_voices import gs8850_tone_voices
+from tables_hammond import (
+    GM1000_POLY, GM1000_TWO_VOICES, HAMMOND_AHEAD, HAMMOND_BAND_SEC, HAMMOND_CCS, HAMMOND_DETUNED, HAMMOND_GAP,
+    HAMMOND_GM, HAMMOND_GS_SAME, HAMMOND_ID, HAMMOND_KEEP, HAMMOND_LEVEL, HAMMOND_MACRO, HAMMOND_NEXT_PLAN,
+    HAMMOND_PROGS, HAMMOND_RATE, HAMMOND_RESET, HAMMOND_RESET_WAIT, HAMMOND_REST_LIVE, HAMMOND_REST_PLAN,
+    HAMMOND_SETTLE, HAMMOND_STYLE_LEAD, HAMMOND_TAGS, HAMMOND_TONES, LESLIE_AGAIN, LESLIE_AROUND,
+    LESLIE_DOWN_SEC, LESLIE_HANDS_SEC, LESLIE_HOLD_MAX, LESLIE_HOLD_OVER, LESLIE_HOLD_PLAN, LESLIE_HOLD_SEC,
+    LESLIE_HOLD_WHEN, LESLIE_LAST_REST, LESLIE_OFF, LESLIE_ON, LESLIE_SPEED, LESLIE_UP_SEC, gm1000_kit, gm1000_tone,
+    hammond_alone, hammond_label, hammond_pick, hammond_rest, hammond_role, hammond_style, hammond_thick,
+    hammond_usual,
+)
 from tables_xg import (
     XG_REVERB_TYPES,
     XG_CHORUS_TYPES,
@@ -1067,9 +1099,11 @@ def out_matches(tags, want) -> bool:
     if "any" in tags:
         return True
     if want is None:
-        return not tags <= set(LA_TAGS)
+        return not tags <= set(LA_TAGS) and tags != {"hammond"}
     if want in tags:
         return True
+    if want in HAMMOND_TAGS:
+        return bool(tags & HAMMOND_TAGS)
     if want == "gs":
         return any(t.startswith("gs") for t in tags)
     if want == "gm":
@@ -1161,6 +1195,12 @@ class PlayerSong:
         for t, port, m in self.events:
             if m.type == "note_on" and m.velocity:
                 self._ons.setdefault((port, m.channel), []).append(t)
+        # How far the off-beats sit on the triplet (0 straight .. 1 swung), and the parts' index (the Hammond's ear)
+        late = [(tk % tpb) / tpb for tk, _ti, _sq, _p, m in rows if m.type == "note_on" and m.velocity]
+        swung = sum(1 for x in late if 0.60 <= x <= 0.73)
+        straight = sum(1 for x in late if 0.46 <= x <= 0.54)
+        self.swing = swung / (swung + straight) if swung + straight >= 40 else 0.0
+        self._parts: Optional[dict] = None
 
     def beat_at(self, t: float) -> float:
         """The beat (a quarter note) in seconds at song time t, from the tempo map."""
@@ -1189,6 +1229,78 @@ class PlayerSong:
         i = bisect.bisect_right(lst, t)
         return lst[i] if i < len(lst) else None
 
+    # --- the parts of the band (the Hammond's drawbars and Leslie, 1.0.013) ---------------------
+    def _index(self) -> dict:
+        """(port, channel) -> {"notes": [(on, off, key)], "progs": [(t, bank, program)]}, built on first use."""
+        if self._parts is None:
+            parts, down, bank = {}, {}, {}
+            for t, port, m in self.events:
+                if not hasattr(m, "channel"):
+                    continue
+                pc = (port, m.channel)
+                if m.type == "note_on" and m.velocity:
+                    down.setdefault((pc, m.note), []).append(t)
+                elif m.type in ("note_on", "note_off"):
+                    ons = down.get((pc, m.note))
+                    if ons:
+                        parts.setdefault(pc, {"notes": [], "progs": []})["notes"].append((ons.pop(0), t, m.note))
+                elif m.type == "control_change" and m.control == 0:
+                    bank[pc] = m.value
+                elif m.type == "program_change":
+                    parts.setdefault(pc, {"notes": [], "progs": []})["progs"].append((t, bank.get(pc, 0), m.program))
+            for (pc, key), ons in down.items():
+                for on in ons:
+                    parts.setdefault(pc, {"notes": [], "progs": []})["notes"].append((on, self.length, key))
+            for part in parts.values():
+                part["notes"].sort()
+            self._parts = parts
+        return self._parts
+
+    def program_at(self, port: int, ch: int, t: float) -> tuple:
+        """(bank, program) of a channel at song time t (0, 0 before its first program change)."""
+        got = (0, 0)
+        for pt, bank, prog in self._index().get((port, ch), {}).get("progs", ()):
+            if pt > t:
+                break
+            got = (bank, prog)
+        return got
+
+    def notes_between(self, port: int, ch: int, t0: float, t1: float) -> list:
+        """The channel's notes [(on, off, key)] struck from t0 until t1."""
+        notes = self._index().get((port, ch), {}).get("notes", [])
+        return notes[bisect.bisect_left(notes, (t0,)):bisect.bisect_left(notes, (t1,))]
+
+    def phrase(self, port: int, ch: int, t: float, length: float) -> list:
+        """The channel's notes from its next note-on, `length` seconds of them."""
+        first = self.next_on(port, ch, t)
+        return [] if first is None else self.notes_between(port, ch, first, first + length)
+
+    def sounding_until(self, port: int, ch: int, t: float) -> float:
+        """When the last of the channel's notes held at t lets go (t: none is held)."""
+        notes = self._index().get((port, ch), {}).get("notes", [])
+        i = bisect.bisect_right(notes, (t, float("inf"), 0))
+        return max([off for _on, off, _k in notes[max(0, i - 32):i] if off > t], default=t)
+
+    def band(self, t0: float = 0.0, t1: float = float("inf")) -> list:
+        """Who plays between t0 and t1, every port: [(program, is drums, weight 0..1 by notes)]."""
+        out = []
+        for (port, ch), ons in self._ons.items():
+            i, j = bisect.bisect_left(ons, t0), bisect.bisect_right(ons, t1)
+            if i == j:
+                continue
+            bank, prog = self.program_at(port, ch, ons[(i + j) // 2 if t1 == float("inf") else i])
+            if ch == 9 or bank < 126:
+                out.append((prog, ch == 9, min(1.0, (j - i) / 8)))
+        return out
+
+    def organ_notes(self, port: int) -> int:
+        """Notes a port plays on GM 17-19 (which port a multi-port song's Hammond goes to)."""
+        n = 0
+        for (p, ch), part in self._index().items():
+            if p == port and ch != 9:
+                n += sum(1 for on, _off, _k in part["notes"] if self.program_at(p, ch, on)[1] in HAMMOND_PROGS)
+        return n
+
 
 class MidiPlayer:
     """The playlist and its clock. tick(now) returns the (port, message) pairs that are due.
@@ -1216,6 +1328,7 @@ class MidiPlayer:
         self._step = 1                  # which way an unreadable file is skipped
         self.messages: List[str] = []   # status lines for Duality (oldest first)
         self.logs: List[str] = []       # log lines for Duality
+        self.index_parts = False        # a Hammond listens to the band: index the parts while a song loads
         self._cache: dict = {}          # index -> PlayerSong | Exception
         self._busy: set = set()
 
@@ -1229,6 +1342,8 @@ class MidiPlayer:
         def work():
             try:
                 song = PlayerSong(path)
+                if self.index_parts:
+                    song._index()
             except Exception as e:      # unreadable: noted when it is wanted
                 song = e
             self._cache[i] = song
@@ -1493,7 +1608,7 @@ class _LaneOut:
         self.closed = False
 
     def send(self, msg) -> None:
-        self.router._safe_out_send(self.idx, msg)
+        self.router._out_send(self.idx, msg)
 
     def panic(self) -> None:
         try:
@@ -1524,6 +1639,451 @@ class _NoInput:
 
     def close(self):
         pass
+
+
+class HammondUnit:
+    """The Hammond GM-1000 on one output (1.0.013): its drawbars, its Leslie and the pace its SysEx needs.
+
+    One object per unit. `r` is the router that plays it (a multi-port song's lane while it has the unit) and
+    `port` the output's index there. Everything Duality sends to that output comes through send(), which keeps
+    what the unit has no use for off its cable; tick() runs the SysEx queue, the rotor and the drawbar changes.
+    The router says which channels are organ parts (_hammond_part) and what the rest of the band is."""
+
+    def __init__(self, only: bool):
+        self.only = only                    # tag hammond: organ parts and nothing else
+        self.r, self.port = None, 0
+        self.q: list = []                   # SysEx waiting its turn: [address, value]
+        self.sysex_t = float("-inf")        # when the last SysEx went out
+        self.ready_t = 0.0                  # channel messages wait in `held` until then (a reset takes a moment)
+        self.held: list = []
+        self.clean = False                  # reset, and nothing sent since
+        self.reset_t = float("-inf")
+        self.leslie = False                 # the unit's one chorus is the Leslie
+        self.speed = float(LESLIE_SPEED["slow"])    # the rotor now, and what the unit was last told
+        self.told = LESLIE_SPEED["slow"]
+        self.rotor_t = self.look_t = 0.0
+        self.name: dict = {}                # ch -> the registration on the unit (a HAMMOND_TONES name)
+        self.wet: set = set()               # organ channels whose Leslie send is open
+        self.send93: dict = {}              # ch -> the file's chorus send
+        self.seed = None                    # the Anima seed the drawbars were picked with (None: Anima off)
+        self.new_song()
+
+    def attach(self, router, port: int) -> None:
+        self.r, self.port = router, port
+
+    def go_native(self) -> None:
+        """The song writes the unit's own SysEx, so it knows what it plays on: everything passes untouched."""
+        if self.native:
+            return
+        self.new_song()
+        self.native = True
+        self.q, self.held, self.ready_t = [], [], 0.0
+        self.name, self.wet, self.send93 = {}, set(), {}
+        self.leslie = self.clean = False
+
+    def new_song(self) -> None:
+        """Forget the song: its lever, its parts and how they play. What the unit is set to stays known."""
+        self.native = False                 # the song speaks the unit's own SysEx: everything passes untouched
+        self.hands = None                   # the wheel has the lever: "fast" / "slow"
+        self.hands_t = 0.0
+        self.goal = "slow"                  # where the lever is
+        self.on: dict = {}                  # ch -> {key: struck at}
+        self.last: dict = {}                # ch -> its newest note-on
+        self.hist: dict = {}                # ch -> its last notes [on, off or None, key]
+        self.shift: dict = {}               # (ch, key) -> semitones its note-on moved by
+        self.style = None                   # the kind of band
+        self.role: dict = {}                # ch -> solo / comp / pad / bass
+        self.why: dict = {}                 # ch -> (style, role) of its registration
+        self.presets: dict = {}             # (ch, program, style, role) -> registration: a part's own presets
+        self.due: dict = {}                 # ch -> when its drawbars are set (a program change came)
+        self.changed: dict = {}             # ch -> when they last were
+        self.rests: dict = {}               # ch -> [silent since, already judged]
+        self.leaning = (float("-inf"), float("inf"))    # the newest strike, and when it flips the lever
+        self.leant = False                  # the lever is flipped for a held chord ...
+        self.leant_t = float("-inf")        # ... and when one last ended
+
+    # --- the wire ------------------------------------------------------------------------------
+    def _out(self, msg) -> None:
+        self.clean = False
+        self.r._out_send(self.port, msg)
+        if msg.type not in ("note_on", "note_off"):
+            self.r._log_msg(self.port, msg, note="Hammond")
+
+    def _cc(self, ch: int, control: int, value: int) -> None:
+        self._out(mido.Message("control_change", channel=ch, control=control, value=value))
+
+    def _sysex(self, addr: tuple, value: int, now: float) -> None:
+        body = [0x40, *addr, value & 0x7F]
+        self.r._out_send(self.port, mido.Message(
+            "sysex", data=[HAMMOND_ID, 0x10, 0x42, 0x12, *body, _roland_checksum(body)]))
+        self.sysex_t = now
+
+    def write(self, addr: tuple, value: int) -> None:
+        """Queue a parameter; a value still waiting for the same address is replaced (a master volume fade)."""
+        for entry in self.q:
+            if entry[0] == addr:
+                entry[1] = value
+                return
+        self.q.append([addr, value])
+
+    def reset(self, now: float, force: bool = False) -> None:
+        """Factory state, the Leslie turning slowly. Several resets in a row (GM On, GS Reset, XG On) are one, and
+        so is X, which reaches a multi-port song's lane and its router. force: whatever it was sent last."""
+        self.held = []
+        self.new_song()
+        if self.clean and (not force or now - self.reset_t < 1.0):
+            return
+        self.clean, self.reset_t = True, now
+        self.q = [[HAMMOND_RESET, 0]]
+        self.ready_t = float("inf")         # until the reset has gone out and had its time
+        self.name, self.wet, self.send93 = {}, set(), {}
+        self.leslie = False
+        self.r._hammond_forget(self.port)
+        if self.only:
+            self._leslie_on()
+        self.tick(now)
+
+    def silence(self, now: float) -> None:
+        """Panic: all sound, notes and controllers off (a unit busy with a reset has nothing to silence)."""
+        self.on, self.shift, self.held = {}, {}, []
+        if now >= self.ready_t:
+            for ch in range(16):
+                for control in (120, 123, 121):
+                    self._cc(ch, control, 0)
+
+    def _leslie_on(self) -> None:
+        """The chorus becomes the Leslie: full level, slow. Other parts' chorus sends would feed it, so they close."""
+        self.leslie = True
+        self.speed = float(LESLIE_SPEED["slow"])
+        self.told = LESLIE_SPEED["slow"]
+        self.write(HAMMOND_MACRO, 2)
+        self.write(HAMMOND_LEVEL, 127)
+        self.write(HAMMOND_RATE, self.told)
+        for ch, v in self.send93.items():
+            if v and ch not in self.wet:
+                self._cc(ch, 93, 0)
+
+    # --- what Duality sends ---------------------------------------------------------------------
+    def send(self, msg, now: float) -> bool:
+        if msg.type == "sysex":
+            self._song_sysex(msg, now)
+        elif hasattr(msg, "channel"):
+            if self.held or now < self.ready_t:
+                self.held.append(msg)       # the unit is resetting: these follow in order
+            else:
+                self._channel(msg, now)
+        return True                         # clock, start, stop: the unit knows none of them
+
+    def _song_sysex(self, msg, now: float) -> None:
+        d = list(msg.data)
+        if self.native:
+            self._out(msg)
+        elif self.r._is_init_reset_sysex(msg):
+            self.reset(now)
+        elif len(d) >= 6 and d[0] == 0x7F and d[2] == 0x04 and d[3] == 0x01:
+            self.clean = False
+            self.write((0x00, 0x04), d[5])                          # universal master volume
+        elif len(d) >= 9 and d[0] == 0x41 and d[2] == 0x42 and d[3] == 0x12 and d[4] == 0x40:
+            for i, v in enumerate(d[7:-1]):
+                addr = (d[5], d[6] + i)
+                if addr in HAMMOND_GS_SAME:
+                    if addr == (0x01, 0x30) and v == 7:
+                        v = 6               # GS Panning Delay; the unit has a cathedral there
+                    self.clean = False
+                    self.write(addr, v)
+                elif d[5] & 0x70 == 0x10 and addr[1] in (0x19, 0x1C, 0x22):
+                    ch = self.r._gs_part_channel(d[5])              # part level, pan, reverb send as controllers
+                    if ch is not None:
+                        cc = {0x19: 7, 0x1C: 10, 0x22: 91}[addr[1]]
+                        self.send(mido.Message("control_change", channel=ch, control=cc,
+                                               value=64 if cc == 10 and v == 0 else v), now)
+                elif d[5] & 0x70 == 0x10 and addr[1] == 0x15 and not self.only:
+                    ch = self.r._gs_part_channel(d[5])              # "use for rhythm": a second drum part
+                    if ch is not None:
+                        self.write((self.r._gs_part_to_bb(ch + 1), 0x15), min(v, 2))
+
+    def _channel(self, msg, now: float) -> None:
+        t, ch = msg.type, msg.channel
+        if self.native:
+            self._out(msg)
+            return
+        organ = self.r._hammond_part(ch)
+        if t in ("note_on", "note_off"):
+            key = (ch, msg.note)
+            if t == "note_on" and msg.velocity:
+                if organ:
+                    self._prepare(ch, now)
+                self.shift[key] = self.r._gs_key_shift(ch)
+                self.on.setdefault(ch, {})[msg.note] = now
+                self.last[ch] = now
+                self.hist.setdefault(ch, deque(maxlen=48)).append([now, None, msg.note])
+            else:
+                self.on.get(ch, {}).pop(msg.note, None)
+                for n in reversed(self.hist.get(ch, ())):
+                    if n[2] == msg.note and n[1] is None:
+                        n[1] = now
+                        break
+            note = msg.note + self.shift.get(key, 0)
+            if 0 <= note <= 127:
+                self._out(msg if note == msg.note else msg.copy(note=note))
+        elif t == "program_change":
+            self._program(ch, organ, now)
+        elif t == "control_change":
+            c, v = msg.control, msg.value
+            if c == 64:
+                self._cc(ch, 64, 127 if v >= 64 else 0)     # the unit holds from 1 up, GM from 64
+            elif c == 93:
+                self.send93[ch] = v
+                if not self.leslie:
+                    self._out(msg)
+            elif c in HAMMOND_CCS or (c == 1 and not organ and not self.only):
+                self._out(msg)                              # the wheel of an organ part is the lever, not vibrato
+        elif t == "pitchwheel":
+            self._out(msg)
+
+    def _program(self, ch: int, organ: bool, now: float) -> None:
+        if organ:
+            if not self.leslie:
+                self._leslie_on()
+            self.due[ch] = now + (HAMMOND_SETTLE if self.r.anima else 0.0)
+            return
+        for of_organ in (self.due, self.name, self.role, self.why):
+            of_organ.pop(ch, None)
+        if self.only:
+            return
+        if ch in self.wet:                  # an organ part became another instrument: off the Leslie
+            self.wet.discard(ch)
+            self._cc(ch, 93, 0)
+        bank, prog = self.r._ham_tone[ch] or (0, 0)
+        if self.r._hammond_rhythm(ch):
+            self._out(mido.Message("program_change", channel=ch, program=gm1000_kit(prog)))
+        else:
+            self._tone(ch, *gm1000_tone(prog, bank))
+
+    def _tone(self, ch: int, prog: int, var: int) -> None:
+        self._cc(ch, 0, var)
+        self._cc(ch, 32, 0)
+        self._out(mido.Message("program_change", channel=ch, program=prog))
+
+    def voices(self, ch: int) -> int:
+        """Of the unit's 32, what one note of this channel takes."""
+        if self.r._hammond_rhythm(ch):
+            return 1
+        name = self.name.get(ch)
+        if name is not None:
+            tone = HAMMOND_TONES[name]
+        else:
+            bank, prog = self.r._ham_tone[ch] or (0, 0)
+            tone = (prog, bank) if self.native else gm1000_tone(prog, bank)
+        return 2 if tone in GM1000_TWO_VOICES else 1
+
+    # --- the drawbars ---------------------------------------------------------------------------
+    def _prepare(self, ch: int, now: float) -> None:
+        """Before an organ part's note: its drawbars set. A new tone only takes the notes after it (the manual),
+        so what is held keeps its sound."""
+        if ch in self.due or ch not in self.name:
+            self._register(ch, now)
+
+    def _phrase(self, ch: int, now: float) -> list:
+        """What the part plays: its coming phrase from the song, live its last notes."""
+        song = self.r._hammond_song()
+        if song is not None:
+            return song[0].phrase(song[2], ch, song[1] - 0.001, HAMMOND_AHEAD)
+        return [(on, now if off is None else off, key) for on, off, key in self.hist.get(ch, ())
+                if now - on < HAMMOND_AHEAD]
+
+    def _band(self, now: float) -> str:
+        """The band's style: the one in use stays until another is clearly ahead. An organist alone has the seed's."""
+        pts = self.r._hammond_band(now)
+        best = max(pts, key=pts.get)
+        if not pts[best]:
+            best = self.style or hammond_alone(self.r._anima_ensure_efx_seed())
+            pts[best] = 1.0
+        if self.style is not None and pts[best] < HAMMOND_STYLE_LEAD * max(pts[self.style], 0.01):
+            best = self.style
+        self.style = best
+        return best
+
+    def _register(self, ch: int, now: float) -> None:
+        """Set the part's drawbars: as the file's program says, or with Anima by the band, the way the part is
+        played and the seed. A part keeps one registration per way of playing, like an organist's presets."""
+        self.due.pop(ch, None)
+        self.changed[ch] = now
+        if not self.leslie:
+            self._leslie_on()
+        if ch not in self.wet:              # its send into the Leslie, whatever chorus the file asks for
+            self.wet.add(ch)
+            self._cc(ch, 93, 127)
+        bank, prog = self.r._hammond_tone(ch)
+        why = ""
+        if bank == 8 and prog in HAMMOND_DETUNED:
+            name = HAMMOND_DETUNED[prog]
+        elif not self.r.anima:
+            name = HAMMOND_GM[prog]
+        else:
+            style, notes = self._band(now), self._phrase(ch, now)
+            role = hammond_role(notes) or self.role.get(ch) or "comp"
+            self.role[ch] = role
+            self.why[ch] = (style, role)
+            preset = (ch, prog, style, role)
+            name = self.presets.get(preset)
+            if name is None:
+                taken = {n for c, n in self.name.items() if c != ch}
+                name = self.presets[preset] = hammond_pick(
+                    style, role, prog, self.r._anima_ensure_efx_seed(), ch, hammond_thick(notes), taken)
+            why = f" ({style}, {role})"
+        if self.name.get(ch) != name:
+            self.name[ch] = name
+            self._tone(ch, *HAMMOND_TONES[name])
+            self.r._hammond_say(f"ch{ch + 1} {hammond_label(name)}{why}")
+
+    def _drawbars(self, now: float) -> None:
+        """Set what is due; between phrases look at how the part goes on (Anima)."""
+        seed = self.r._anima_ensure_efx_seed() if self.r.anima else None
+        if seed != self.seed:               # Anima on or off, a new seed (X): other drawbars from the next note
+            self.seed = seed
+            self.presets = {}
+            for ch in self.name:
+                self.due[ch] = now
+        for ch in [c for c, t in self.due.items() if now >= t]:
+            if self.r._hammond_part(ch):
+                self._register(ch, now)
+            else:
+                del self.due[ch]
+        if seed is None:
+            return
+        song = self.r._hammond_song()
+        for ch in list(self.why):
+            if self.on.get(ch):
+                self.rests.pop(ch, None)
+                continue
+            rest = self.rests.setdefault(ch, [now, False])
+            if rest[1] or not self.r._hammond_part(ch):
+                continue
+            if song is not None:
+                nxt = song[0].next_on(song[2], ch, song[1])
+                lo, hi = HAMMOND_NEXT_PLAN
+                if nxt is None or now - rest[0] < HAMMOND_REST_PLAN or not lo <= nxt - song[1] <= hi:
+                    continue
+            elif now - rest[0] < HAMMOND_REST_LIVE:
+                continue
+            rest[1] = True
+            if now - self.changed.get(ch, 0.0) < HAMMOND_KEEP:
+                continue
+            role = hammond_role(self._phrase(ch, now))
+            if role is not None and (self._band(now), role) != self.why[ch]:
+                self._register(ch, now)
+
+    # --- the Leslie -----------------------------------------------------------------------------
+    def lever(self, value: int, now: float) -> None:
+        """The mod wheel of an organ part: up is fast, down is slow. A wheel at rest (every file sends CC1 0 at
+        its start) leaves the lever to Anima."""
+        if value >= LESLIE_ON:
+            self.hands = "fast"
+        elif value <= LESLIE_OFF and self.hands is not None:
+            self.hands = "slow"
+        else:
+            return
+        self.hands_t = now
+
+    def _lean(self, now: float) -> bool:
+        """Does the playing rest on a chord to lean on: long for this part, or the last before a rest?"""
+        parts = [ch for ch in self.name if self.on.get(ch) and self.role.get(ch) != "bass"]
+        if not parts:
+            return False
+        struck = max(self.last[ch] for ch in parts)
+        if struck != self.leaning[0]:       # a new strike: judge it once
+            again = struck - self.leant_t >= LESLIE_AGAIN
+            self.leaning = (struck, self._lean_after(parts, struck, now) if again else float("inf"))
+        return now - struck >= self.leaning[1]
+
+    def _lean_after(self, parts: list, struck: float, now: float) -> float:
+        """Seconds after its strike a chord flips the lever (infinite: it does not)."""
+        song = self.r._hammond_song()
+        if song is None:
+            usual = max(hammond_usual([(on, off, key) for on, off, key in self.hist[ch]
+                                       if off is not None and now - on < LESLIE_AROUND]) for ch in parts)
+            return min(LESLIE_HOLD_MAX, max(LESLIE_HOLD_SEC, LESLIE_HOLD_OVER * usual))
+        sg, t, port = song
+        at = t - (now - struck)             # the strike, in song time
+        nexts = [n for n in (sg.next_on(port, ch, at + 0.05) for ch in parts) if n is not None]
+        ends = max(sg.sounding_until(port, ch, t) for ch in parts)
+        usual = max(max(hammond_usual(sg.notes_between(port, ch, at - LESLIE_AROUND, at - 0.05)[-24:]),
+                        hammond_usual(sg.notes_between(port, ch, at + 0.05, at + LESLIE_AROUND)[:24])) for ch in parts)
+        last = not nexts or min(nexts) - ends >= LESLIE_LAST_REST
+        whole = min(nexts + [ends]) - at
+        if whole < max(LESLIE_HOLD_PLAN, usual * (0.9 if last else LESLIE_HOLD_OVER)):
+            return float("inf")
+        least, share, most = LESLIE_HOLD_WHEN
+        return min(most, max(least, share * whole))
+
+    def _work_lever(self, now: float) -> None:
+        goal, why = "slow", ""
+        if self.hands == "slow" and self.r._hammond_song() is None and now - self.hands_t > LESLIE_HANDS_SEC:
+            self.hands = None               # live, the wheel left alone: Anima's again
+        if self.hands is not None:
+            goal, why = self.hands, "the wheel"
+        elif self.r.anima and self.style is not None:
+            solo = any(self.role.get(ch) == "solo" and now - t < 4.0 for ch, t in self.last.items())
+            goal = hammond_rest(self.style, solo, self.seed or 0)
+            why = f"{self.style}{', a line' if solo else ''}"
+            lean = self._lean(now)
+            if self.leant and not lean:
+                self.leant_t = now
+            self.leant = lean
+            if lean:
+                goal, why = ("slow" if goal == "fast" else "fast"), "a held chord"
+        if goal != self.goal:
+            self.goal = goal
+            self.r._log_line(f"HAMMOND  Leslie {goal}{' (' + why + ')' if why else ''}")
+
+    def _rotor(self, now: float) -> None:
+        """Turn the rotor toward the lever's speed. The unit's own slow / fast switch takes 5-6 s; a speed written
+        straight acts at once, so the ramp is Duality's, a step at a time."""
+        dt, self.rotor_t = min(0.1, now - self.rotor_t), now
+        goal = LESLIE_SPEED[self.goal]
+        whole = LESLIE_SPEED["fast"] - LESLIE_SPEED["slow"]
+        if self.speed < goal:
+            self.speed = min(goal, self.speed + dt * whole / LESLIE_UP_SEC)
+        elif self.speed > goal:
+            self.speed = max(goal, self.speed - dt * whole / LESLIE_DOWN_SEC)
+        step = int(round(self.speed))
+        if step != self.told and not self.q and now - self.sysex_t >= HAMMOND_GAP:
+            self.told = step
+            self._sysex(HAMMOND_RATE, step, now)
+
+    # --- the clock ------------------------------------------------------------------------------
+    def tick(self, now: float) -> None:
+        if self.q and now - self.sysex_t >= HAMMOND_GAP and (now >= self.ready_t or self.q[0][0] == HAMMOND_RESET):
+            addr, value = self.q.pop(0)
+            self._sysex(addr, value, now)
+            if addr == HAMMOND_RESET:
+                self.ready_t = now + HAMMOND_RESET_WAIT
+        if now < self.ready_t:
+            return
+        if self.held:
+            held, self.held = self.held, []
+            for m in held:
+                self._channel(m, now)
+        if self.native:
+            return
+        if now - self.look_t >= 0.02:
+            self.look_t = now
+            self._drawbars(now)
+            if self.leslie:
+                self._work_lever(now)
+        if self.leslie:
+            self._rotor(now)
+
+    def describe(self) -> str:
+        """For the panel: each organ part's drawbars and the lever."""
+        if self.native:
+            return "the song's own settings"
+        parts = [f"ch{ch + 1} {hammond_label(n)}" for ch, n in sorted(self.name.items())]
+        if not self.leslie:
+            return "no organ part yet"
+        turning = "" if self.told == LESLIE_SPEED[self.goal] else "…"
+        return " · ".join([f"Leslie {self.goal}{turning}", *parts])
 
 
 class Duality:
@@ -1560,6 +2120,7 @@ class Duality:
         play: List[str] | None = None,
         play_loop: bool = False,
         opener=None,
+        hammond_units: dict | None = None,
     ):
         # One output is a valid pass-through (like-for-like / 88emu tests).
         if len(out_names) < 1:
@@ -1598,6 +2159,14 @@ class Duality:
             if len(out_formats) != self.n_ports:
                 raise ValueError("out_formats length must match number of output ports")
             self.out_formats = out_formats
+        # Hammond GM-1000 outs (1.0.013): a driver per unit, made once the outs are open. A lane plays its router's.
+        self._ham: dict = {}                    # out index -> HammondUnit
+        self._ham_only = frozenset(             # ... those that play organ parts and nothing else
+            i for i, t in enumerate(self.out_formats) if "hammond" in t and not t & GM_FAMILY_TAGS)
+        self._ham_song = None                   # a lane's way to its router's song (_hammond_song)
+        self._ham_msb = [0] * 16                # the stream's bank and, at its program change, (bank, program)
+        self._ham_tone: list = [None] * 16
+        self._ham_ons = [deque(maxlen=8) for _ in range(16)]    # newest note-ons per channel: who is in the band
         # CM-64 outs: two halves (LA ch1-10 at the port's --poly, PCM ch11-16 at 31).
         self._cm64_ports = frozenset(
             i for i, t in enumerate(self.out_formats) if t and "cm64" in t
@@ -1609,6 +2178,7 @@ class Duality:
         # on ch7 and writes Key Shift after/before the remap.
         self._gs_part_rx = list(range(16))
         self._gs_part_ks = [0x40] * 16
+        self._gs_part_drum = [0] * 16       # "use for rhythm" (40 1x 15), part 10 aside
         self._gs_part_rel = [None] * 16
         self._ys_stack_fixed = set()
         self._ys_rel_fixed = set()
@@ -1868,16 +2438,16 @@ class Duality:
 
         # Per-port polyphony limits
         if poly_limits is None:
-            self.poly_limits = [POLY_DEFAULT] * self.n_ports
+            poly_limits = [POLY_DEFAULT]
+        if len(poly_limits) == 1:
+            # one value for every port; a GM-1000 counts its own 32 voices
+            self.poly_limits = [GM1000_POLY if t & HAMMOND_TAGS else poly_limits[0] for t in self.out_formats]
+        elif len(poly_limits) == self.n_ports:
+            self.poly_limits = poly_limits
         else:
-            if len(poly_limits) == 1:
-                self.poly_limits = poly_limits * self.n_ports
-            elif len(poly_limits) == self.n_ports:
-                self.poly_limits = poly_limits
-            else:
-                raise ValueError(
-                    f"--poly must have 1 value or exactly {self.n_ports} values (one per port)"
-                )
+            raise ValueError(
+                f"--poly must have 1 value or exactly {self.n_ports} values (one per port)"
+            )
 
         # Per-port sync delay (ms). Negatives are relative offsets; we normalize
         # so the most-negative port becomes 0 and others shift later.
@@ -1946,7 +2516,6 @@ class Duality:
             except Exception as e:
                 self._log_line(f"PORT  FAILED out {i + 1}: {name} – {e}")
                 raise
-
         if self.record_dir:
             self._rec_wanted = True
             self._record_start("startup --record")
@@ -1972,6 +2541,20 @@ class Duality:
         self.steal_count = 0
         self.start_time = time.monotonic()
 
+        # A driver per Hammond GM-1000 (1.0.013); a multi-port song's lane gets its router's, already set up
+        for i, tags in enumerate(self.out_formats):
+            if tags & HAMMOND_TAGS:
+                unit = (hammond_units or {}).get(i)
+                fresh = unit is None
+                if fresh:
+                    unit = HammondUnit(only=i in self._ham_only)
+                unit.attach(self, i)
+                self._ham[i] = unit
+                if fresh:
+                    unit.reset(time.monotonic(), force=True)
+        if self._ham and self.player is not None:
+            self.player.index_parts = True
+
         console.print(f"[green]Mode[/]          : {self.mode}")
         console.print(f"[green]Output ports[/]  : {self.n_ports}")
         console.print(f"[green]Chord window[/]  : {chord_window_ms:.0f} ms")
@@ -1993,6 +2576,9 @@ class Duality:
             console.print("[green]Format detect[/] : strict (resets / System On only)")
         if self.scpop_forced:
             console.print("[green]SCPOP[/]         : forced on (--scpop) – broadcasting notes to format-matched ports")
+        for i in self._ham:
+            console.print(f"[green]Hammond[/]       : out {i + 1} plays the organ parts (GM 17-19) through its Leslie"
+                          f"{'' if i in self._ham_only else ', and other parts'}")
         if self.voodoo_requested:
             console.print("[green]Voodoo[/]        : will load GM bank on :mt32 outs at start")
         console.print(
@@ -2307,6 +2893,7 @@ class Duality:
             return
         if time.monotonic() - self.last_midi_time >= FORMAT_IDLE_SEC:
             self._clear_format("idle")
+            self._hammond_new_song()
 
     def _port_matches_format(self, port_idx: int, fmt_display: str | None) -> bool:
         """
@@ -2365,7 +2952,7 @@ class Duality:
         if not self.crucible or self.crucible_notes == "all":
             if self.alchemy and not self.crucible:
                 return [i for i in range(self.n_ports) if self._port_has_alchemy_target(i)]
-            return list(range(self.n_ports))
+            return [i for i in range(self.n_ports) if i not in self._ham_only]
         return [
             i for i in range(self.n_ports)
             if self._port_matches_format(i, self.detected_format)
@@ -2401,7 +2988,7 @@ class Duality:
         if self.alchemy and not self.crucible:
             return [i for i in range(self.n_ports) if self._port_has_alchemy_target(i)]
         if not self.crucible or self.crucible_notes == "all":
-            return list(range(self.n_ports))
+            return [i for i in range(self.n_ports) if i not in self._ham_only]
         primary = self._primary_note_ports()
         if primary:
             return primary
@@ -2814,6 +3401,8 @@ class Duality:
         Unknown slot → 1 (MIDI-note fallback). Rhythm / missing table → 1.
         """
         ch = ch & 0x0F
+        if port in self._ham:
+            return self._ham[port].voices(ch)
         if port is not None and self._cm64_half(port, ch):
             return self._cm64_pcm_partials(ch)
         if ch == 9 or (hasattr(self, "_anima_is_rhythm") and self._anima_is_rhythm(ch)):
@@ -2913,7 +3502,9 @@ class Duality:
 
     def _port_notes(self, port: int, ch: int | None = None) -> tuple[int, int]:
         """(notes sounding, limit) on `port`; a CM-64 counts only the half `ch` plays
-        (the PCM half in partials)."""
+        (the PCM half in partials), a GM-1000 its 32 voices."""
+        if port in self._ham:
+            return self.voice_counts[port], self.poly_limits[port]
         half = self._cm64_half(port, ch)
         n = 0
         for (c, _), info in self.active.items():
@@ -3114,6 +3705,8 @@ class Duality:
             self._out_fail_logged[port] = False
             self._log_line(f"PORT  Reconnected out {port + 1}: {name}")
             self._set_status(f"Reconnected out {port + 1}: {name}", duration=3.0)
+            if port in self._ham:
+                self._ham[port].reset(time.monotonic(), force=True)
             return True
         except Exception as e:
             self._out_offline[port] = True
@@ -3153,6 +3746,13 @@ class Duality:
             t.join(timeout=2.0)
 
     def _safe_out_send(self, port: int, msg: mido.Message) -> bool:
+        """Send on an output port; a Hammond's driver decides what its unit gets."""
+        unit = self._ham.get(port)
+        if unit is not None:
+            return unit.send(msg, time.monotonic())
+        return self._out_send(port, msg)
+
+    def _out_send(self, port: int, msg: mido.Message) -> bool:
         """
         Send on an output port. On failure, attempt one reconnect + resend.
         Never raises — dead devices must not take down the router.
@@ -3371,6 +3971,7 @@ class Duality:
     def _gs_reset_part_rx(self) -> None:
         self._gs_part_rx = list(range(16))
         self._gs_part_ks = [0x40] * 16
+        self._gs_part_drum = [0] * 16
         self._gs_part_rel = [None] * 16
         self._ys_stack_fixed = set()
         self._ys_rel_fixed = set()
@@ -3500,6 +4101,8 @@ class Duality:
         if cc == 0x02:
             self._gs_part_rx[part - 1] = val & 0x0F
             # KS neutralize waits for dump end so Hirari LCD can set skip.
+        elif cc == 0x15:
+            self._gs_part_drum[part - 1] = val
         elif cc == 0x16:
             self._gs_part_ks[part - 1] = val
         elif cc == 0x1F:
@@ -4106,6 +4709,9 @@ class Duality:
 
     def _send_routed(self, port: int, msg: mido.Message) -> None:
         """Send with optional Alchemy prepare (skip if translation says None)."""
+        if port in self._ham:
+            self._send(port, msg)
+            return
         if self._cm64v_parts and self._cm64v_intercept(port, msg):
             return   # played on a CM-64 PCM part only
         self._alchemy_last_label = None
@@ -4227,9 +4833,11 @@ class Duality:
 
     def _only_mt32_outs(self) -> bool:
         """True when every port is LA-family (mt32/cm32/cm64) and none offer gm/gs/xg/any."""
-        if self.n_ports < 1:
+        if self.n_ports <= len(self._ham_only):
             return False
-        for tags in self.out_formats:
+        for i, tags in enumerate(self.out_formats):
+            if i in self._ham_only:
+                continue        # it takes the organ parts and leaves the rest to the LA units
             if not tags or "any" in tags:
                 return False
             if not (tags & LA_TAGS):
@@ -5795,7 +6403,12 @@ class Duality:
         mt = mido.Message("sysex", data=[0x41, 0x10, 0x16, 0x12, *mt_body, mt_ck])
         self._ch_program = [None] * 16
         sent = []
+        self._hammond_forget_parts()
         for i, tags in enumerate(self.out_formats):
+            if i in self._ham:
+                self._ham[i].reset(time.monotonic(), force=True)
+                sent.append(f"Hammond:P{i + 1}")
+                continue
             names = {str(x).lower() for x in tags}
             msgs = []
             if names & {"gs", "gs55", "gs88", "gs88pro", "gs8850", "gs8820", "sc", "sc-8850", "sc8850"}:
@@ -6212,6 +6825,8 @@ class Duality:
         """Map program (+ GS bank) to an Anima GS insertion family."""
         if self._anima_is_rhythm(ch):
             return None
+        if self._ham and self._hammond_port(ch & 0x0F) is not None:
+            return None         # it has its own Leslie: no insert spent on it
         ch = ch & 0x0F
         p = int(self._anima_prog[ch]) & 0x7F
         try:
@@ -8593,6 +9208,142 @@ class Duality:
                 slots[p]["hero"] = True
             return
 
+    # ------------------------------------------------------------------
+    # Hammond GM-1000 (1.0.013): the organ parts (GM 17-19) play on a unit of their own, through its Leslie
+    # ------------------------------------------------------------------
+    def _hammond_tone(self, ch: int):
+        """(bank, program) of a channel, None before its first program change. With nothing but organs-only
+        units a keyboard that never sent one plays the organ."""
+        tone = self._ham_tone[ch]
+        if tone is None and len(self._ham_only) == self.n_ports:
+            return 0, 16
+        return tone
+
+    def _hammond_rhythm(self, ch: int) -> bool:
+        return ch == 9 or bool(self._anima_rhythm[ch]) or any(
+            self._gs_part_drum[p] and self._gs_part_rx[p] == ch for p in range(16))
+
+    def _hammond_part(self, ch: int) -> bool:
+        """Is this channel a drawbar, percussive or rock organ? Not a drum part, a sound effect bank (XG 64) or
+        an MT-32 program of the same number."""
+        tone = self._hammond_tone(ch)
+        if tone is None or tone[1] not in HAMMOND_PROGS or self.scpop_mode:
+            return False
+        if self.detected_format == "MT-32" and not (
+                self.voodoo_active or self.voodoo_loading or self.voodoo_catchup):
+            return False
+        if tone[0] and (self.detected_format == "XG" or 64 <= tone[0] != 121):
+            return False
+        return not self._hammond_rhythm(ch)
+
+    def _hammond_port(self, ch: int):
+        """The Hammond this channel plays on (the first one online), None for everything else. A song written
+        for the unit plays there whole."""
+        for p, unit in self._ham.items():
+            if not self._out_offline[p] and (unit.native or self._hammond_part(ch)):
+                return p
+        return None
+
+    def _hammond_targets(self, targets: list) -> list:
+        """Outputs for a message: a Hammond hears every channel (its driver picks), whatever the format."""
+        return list(targets) + [p for p in self._ham if p not in targets] if self._ham else targets
+
+    def _gs_part_channel(self, bb: int):
+        """The channel a GS part block (1x) listens to."""
+        part = self._gs_bb_to_part(bb)
+        return None if part is None else self._gs_part_rx[part - 1]
+
+    def _gs_key_shift(self, ch: int) -> int:
+        """Semitones a GS song transposes this channel's part by (40 1x 16)."""
+        for p in range(16):
+            if self._gs_part_rx[p] == ch and self._gs_part_ks[p] != 0x40:
+                return self._gs_part_ks[p] - 0x40
+        return 0
+
+    def _hammond_forget(self, port: int) -> None:
+        """The unit was reset: the repeat filter knows nothing of it."""
+        self.last_sent = {k: v for k, v in self.last_sent.items() if k[0] != port}
+
+    def _hammond_say(self, text: str) -> None:
+        self._log_line(f"HAMMOND  {text}")
+        self._set_status(f"Hammond {text}", duration=3.0)
+
+    def _hammond_observe(self, msg) -> None:
+        """What the drivers need from the stream: programs, who plays, the wheel, and whose SysEx it speaks."""
+        t = msg.type
+        if t == "note_on" and msg.velocity:
+            self._ham_ons[msg.channel].append(time.monotonic())
+        elif t == "control_change":
+            if msg.control == 0:
+                self._ham_msb[msg.channel] = msg.value
+            elif msg.control == 1:
+                p = self._hammond_port(msg.channel)
+                if p is not None:
+                    self._ham[p].lever(msg.value, time.monotonic())
+        elif t == "program_change":
+            self._ham_tone[msg.channel] = (self._ham_msb[msg.channel], msg.program)
+        elif t == "sysex":
+            d = msg.data
+            if len(d) >= 4 and d[0] == HAMMOND_ID and d[2] == 0x42 and d[3] == 0x12:
+                for unit in self._ham.values():
+                    unit.go_native()
+            elif self._is_init_reset_sysex(msg):
+                self._hammond_forget_parts()
+                for unit in self._ham.values():
+                    unit.native = False         # another song: the unit takes this reset as one
+
+    def _hammond_forget_parts(self) -> None:
+        self._ham_msb = [0] * 16
+        self._ham_tone = [None] * 16
+        for ons in self._ham_ons:
+            ons.clear()
+
+    def _hammond_new_song(self) -> None:
+        """The player starts or ends a song (the format went idle, live): levers and presets start over."""
+        for unit in self._ham.values():
+            if unit.r is not self:
+                continue
+            if unit.native:
+                unit.reset(time.monotonic(), force=True)
+            else:
+                unit.new_song()
+
+    def _hammond_song(self):
+        """(song, its time now, this router's port in it) while the file player plays; None live."""
+        if self._ham_song is not None:
+            return self._ham_song()         # a lane asks its router
+        p = self.player
+        if p is None or self._lanes or p.state != "playing" or p.song is None:
+            return None
+        return p.song, time.monotonic() - p.t0, self._player_main_port
+
+    def _hammond_band(self, now: float) -> dict:
+        """{style: points} of the band the organ plays in. The player's song says who plays around now, and in the
+        whole song (half as much); live it is who was heard in the last half minute, and who has a program."""
+        asked = 18 if any(self._hammond_part(ch) and self._hammond_tone(ch)[1] == 18 for ch in range(16)) else None
+        song = self._hammond_song()
+        if song is not None:
+            sg, t, _port = song
+            back, ahead = HAMMOND_BAND_SEC
+            pts = dict(hammond_style(sg.band(t - back, t + ahead), asked, sg.swing))
+            for style, v in hammond_style(sg.band(), asked, sg.swing):
+                pts[style] += 0.5 * v
+            return pts
+        band = []
+        for ch in range(16):
+            tone, drum = self._ham_tone[ch], self._hammond_rhythm(ch)
+            heard = sum(1 for t in self._ham_ons[ch] if now - t < 30.0) / 8
+            if self._hammond_part(ch) or tone is None and not heard or tone and tone[0] >= 126 and not drum:
+                continue
+            band.append((tone[1] if tone else 0, drum, max(heard, 0.0 if drum else 0.25)))
+        return dict(hammond_style(band, asked))
+
+    def _hammond_tick(self) -> None:
+        now = time.monotonic()
+        for unit in self._ham.values():
+            if unit.r is self:
+                unit.tick(now)
+
     def _anima_next_note(self, ch: int):
         """Seconds until channel ch's next note while the file player plays this router's port (a lane's
         own port, or the song's main port); None live or when it is unknown (1.0.004)."""
@@ -8905,6 +9656,8 @@ class Duality:
     def _anima_ghost_fam(self, ch: int):
         """bass / organ family key for one-sub-per-family, else None."""
         ch = ch & 0x0F
+        if self._ham and self._hammond_port(ch) is not None:
+            return None
         fam = self._anima_efx_family(ch) or ""
         cat = self._anima_category(ch)
         if fam.startswith("bass") or cat == "bass":
@@ -9276,6 +10029,8 @@ class Duality:
                  hero x0.90
         """
         ch, note = ch & 0x0F, int(note) & 0x7F
+        if self._ham and self._hammond_port(ch) is not None:
+            return None
         if "interval" in self._anima_ch_traits(ch):
             return None   # the tone already plays extra pitches (Tone Palettes note)
         key = (ch, note)
@@ -9581,6 +10336,8 @@ class Duality:
             return
         if getattr(self, "voodoo_loading", False):
             return
+        if self._ham and self._hammond_port(msg.channel & 0x0F) is not None:
+            return      # the drawbars have their own 16'
         # No ghosts on LA units: they were made for spare GS units, and on an LA unit they
         # add notes (and partials) the game music never had (0.19.064).
         if self._anima_la_native() or any(
@@ -9841,7 +10598,8 @@ class Duality:
                 self._anima_fam_ghost[gfam] = key
 
     def _anima_foley_spec(self, ch: int):
-
+        if self._ham and self._hammond_port(ch & 0x0F) is not None:
+            return None
         fam = self._anima_efx_family(ch)
         if fam in ANIMA_FOLEY_SPEC:
             return ANIMA_FOLEY_SPEC[fam]
@@ -11372,7 +12130,13 @@ class Duality:
                 self._voodoo_enqueue(msg)
                 return
 
-        if self._cm64v_parts and msg.type in _CM64V_TYPES:
+        organ_port = None       # the Hammond, for a message of one of its parts
+        if self._ham:
+            self._hammond_observe(msg)
+            if hasattr(msg, "channel"):
+                organ_port = self._hammond_port(msg.channel)
+
+        if self._cm64v_parts and msg.type in _CM64V_TYPES and organ_port is None:
             msg = self._cm64v_route(msg)
             if msg is None:
                 return
@@ -11441,6 +12205,8 @@ class Duality:
                         eligible = only
                         if voodoo_ports is not None:
                             voodoo_ports = only
+                if organ_port is not None:
+                    eligible, voodoo_ports, pcm_layer_port = [organ_port], None, None
 
                 if not eligible:
                     self.drop_count += 1
@@ -11448,7 +12214,9 @@ class Duality:
                         self._warned_no_match = True
                         fmt = self.detected_format or "unknown"
                         self._set_status(
-                            f"No ports match format {fmt} – check --outs tags",
+                            "The Hammond plays organ parts only: no other unit for the rest"
+                            if len(self._ham_only) == self.n_ports
+                            else f"No ports match format {fmt} – check --outs tags",
                             duration=4.0,
                         )
                     return
@@ -11456,7 +12224,9 @@ class Duality:
                 # SCPOP: broadcast the same note to every format-matched port.
                 # After init only one SC input may produce sound, but we cannot
                 # know which Duality out is Part A — broadcasting is safe.
-                if self.scpop_mode:
+                if organ_port is not None:
+                    targets = [organ_port]
+                elif self.scpop_mode:
                     targets = eligible
                 elif voodoo_ports is not None and len(eligible) == 1:
                     # Strict channel affinity (typical 2-unit melody split)
@@ -11582,7 +12352,8 @@ class Duality:
                     else:
                         stacking = True
                         targets = list(old_ports)
-                        self.last_chord_port = targets[0]
+                        if organ_port is None:
+                            self.last_chord_port = targets[0]
 
                 # Anima Phase 1: velocity humanize before send
                 note_msg = msg
@@ -11632,6 +12403,8 @@ class Duality:
                     # A CM-64 counts (and steals in) the half this channel plays.
                     # The PCM half needs room for this note's partials (1 or 2).
                     need = self._cm64_pcm_partials(note_ch) if self._cm64_half(port, note_ch) else 1
+                    if port in self._ham:
+                        need = self._ham[port].voices(note_ch)
                     real_count, lim = self._port_notes(port, note_ch)
                     for _ in range(need):
                         if real_count + need <= lim:
@@ -11688,7 +12461,8 @@ class Duality:
                     self._anima_ghost_maybe(note_msg, sent_ports)
 
                 primary = sent_ports[0]
-                self.last_chord_port = primary
+                if organ_port is None:
+                    self.last_chord_port = primary      # the band's chord stays on its unit around an organ note
                 w = self._tone_voices(note_msg.channel & 0x0F, primary)
                 for port in sent_ports:
                     self.voice_counts[port] += w
@@ -11860,6 +12634,8 @@ class Duality:
                 targets = [i for i in range(self.n_ports) if self._port_has_alchemy_target(i)]
             else:
                 targets = list(range(self.n_ports))
+
+            targets = self._hammond_targets(targets)
 
             kind = self._gs_file_efx_kind(msg)
             if kind and self.anima and self._anima_file_efx_home is not None:
@@ -12036,6 +12812,7 @@ class Duality:
             targets = [i for i in range(self.n_ports) if self._port_has_alchemy_target(i)]
         else:
             targets = list(range(self.n_ports))
+        targets = self._hammond_targets(targets)
 
         # File CC00/CC32: send now if the combo exists on the sounding PC.
         # Otherwise hold — Piano+CC00=32 after GS Reset is empty until the
@@ -12132,7 +12909,7 @@ class Duality:
                 self._anima_feedback(
                     "tone",
                     f"tone ch{ch + 1} GM{msg.program + 1} → CC00={cc0:03d} map{cc32} PC{pc_out + 1}",
-                    status=True,
+                    status=organ_port is None,
                 )
                 continue
             if (
@@ -12194,6 +12971,9 @@ class Duality:
     def panic(self, reason: str = "manual"):
         """Silence all outs. Never raises — dead/closed ports are skipped."""
         for i, out in enumerate(self.outs):
+            if i in self._ham:
+                self._ham[i].silence(time.monotonic())      # through whichever router plays it now
+                continue
             try:
                 out.panic()
             except Exception:
@@ -12457,6 +13237,8 @@ class Duality:
                 bar,
                 f"{count}/{limit}",
             )
+            if i in self._ham:
+                table.add_row("  drawbars", Text(self._ham[i].describe(), style="dim"), "")
 
         # --- Channel Activity + Controllers ---
         HIGHLIGHT_SEC = 1.5  # how long a value stays bright after changing
@@ -12912,6 +13694,7 @@ class Duality:
             if self._lanes:
                 self._lanes_stop("song over")
             self._lane_session = p.session
+            self._hammond_new_song()
             song = p.song if p.session is not None else None
             if song is not None:
                 self._lanes_start(song)
@@ -12997,6 +13780,13 @@ class Duality:
         sharing = [p for p in ports if plan[p] and not req.get(p, (None, None))[1]]
         while sharing:
             sharing = [p for p in sharing if take(p)]
+        # A Hammond for organ parts only joins the units of the port that plays the most organ
+        for i in free:
+            if i in self._ham_only and i not in taken:
+                p = max(ports, key=song.organ_notes)
+                if song.organ_notes(p):
+                    taken.add(i)
+                    plan[p].append(i)
         dropped = [p for p in ports if not plan[p]]
         # The same units, in blocks: in port order each port takes as many units of each
         # kind as it got, the first ones in --outs order, so A plays on 1-3 and B on 4-6,
@@ -13069,6 +13859,7 @@ class Duality:
                 voodoo_bank=self.voodoo_bank, voodoo_layout=self.voodoo_layout,
                 cm64_seats=self.cm64_seats, anima=self.anima, anima_seed=seed,
                 anima_game=self.anima_game, anima_foley=self.anima_foley_default, opener=opener,
+                hammond_units={k: self._ham[i] for k, i in enumerate(outs) if i in self._ham},
             )
         finally:
             console = saved
@@ -13077,6 +13868,9 @@ class Duality:
         lane._anima_la_gap = lambda ch, horizon, gap, P=port: (
             main.player.gap_ahead(P, ch, time.monotonic(), horizon, gap) if main.player is not None else None)
         lane._anima_la_beat = lambda: main.player.beat(time.monotonic()) if main.player is not None else None
+        lane._ham_song = lambda P=port: (
+            (main.player.song, time.monotonic() - main.player.t0, P)
+            if main.player is not None and main.player.state == "playing" and main.player.song is not None else None)
         lane._song_live = lambda: main.player is not None and main.player.state in ("playing", "paused")
         lane._log_line = lambda text, L=letter: main._log_line(f"[{L}] {text}")
         lane._set_status = lambda m, duration=5.0, L=letter: main._set_status(f"[{L}] {m}", duration)
@@ -13114,6 +13908,8 @@ class Duality:
         self._lanes = {}
         self._lane_outs = {}
         self._player_main_port = 0
+        for i, unit in self._ham.items():
+            unit.attach(self, i)
         self.last_sent.clear()
         self._tone_port = None
         self._cc1_port = None
@@ -13128,6 +13924,7 @@ class Duality:
             self._voodoo_tick()
         if self.anima:
             self._anima_tick()
+        self._hammond_tick()
         self._check_format_idle()
         self._check_anima_session_idle()
 
@@ -13157,6 +13954,7 @@ class Duality:
             # Anima sustained-note mod (idle when disabled / no notes)
             if self.anima:
                 self._anima_tick()
+            self._hammond_tick()
 
         # Background reconnect for offline outputs
         self._retry_offline_ports()
@@ -13207,8 +14005,8 @@ class Duality:
                         console.print(f"[red]Panic also failed: {e2}[/]")
                 finally:
                     self.close()
-        elif self.player is not None:
-            # No status panel, with the player: poll input and the song together
+        elif self.player is not None or self._ham:
+            # No status panel, with the player (or a Hammond, whose Leslie moves between messages): poll
             try:
                 while True:
                     if not self._service():
@@ -13370,6 +14168,8 @@ def parse_out_spec(spec: str) -> tuple[str, frozenset]:
         tags.add(FORMAT_ALIASES[p])
     if "any" in tags:
         return name, frozenset({"any"})
+    if "gm1000" in tags:
+        tags.add("gm")          # a GM unit that takes the organ parts too
     return name, frozenset(tags)
 
 
@@ -13403,7 +14203,9 @@ def main():
         nargs="+",
         metavar="PORT",
         help=(
-            "MIDI output port names. Optional format tag: Name:gs|8850|8820|88pro|880|88|55|xg|gm|gm2|mt32|cm32|cm64. "
+            "MIDI output port names. Optional format tag: Name:gs|8850|8820|88pro|880|88|55|xg|gm|gm2|mt32|cm32|cm64|hammond|gm1000. "
+            "hammond = a Hammond GM-1000 that plays the organ parts (GM 17-19) through its Leslie and nothing else; "
+            "gm1000 = the same unit playing the other parts too. "
             "Minimum 2 ports (or 1 with --alchemy). Example: --outs \"SC:gs\" \"MU:xg\""
         ),
     )
@@ -13605,7 +14407,8 @@ def main():
         nargs="+",
         type=int,
         default=[POLY_DEFAULT],
-        help=f"Polyphony limit(s). One value applies to all ports, or one value per port (default {POLY_DEFAULT})",
+        help=(f"Polyphony limit(s). One value applies to all ports, or one value per port (default {POLY_DEFAULT}; "
+              f"a hammond / gm1000 port uses its own {GM1000_POLY} unless every port has a value)"),
     )
     parser.add_argument(
         "--sync-delay",

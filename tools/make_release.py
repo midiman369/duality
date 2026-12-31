@@ -18,8 +18,8 @@ import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RELEASE = ["duality.py", "tables_8850.py", "tables_anima.py", "tables_cm64.py", "tables_gs.py", "tables_voices.py",
-           "tables_voodoo.py", "tables_xg.py", "voodoo_banks.py", "requirements.txt", "LICENSE", "README.md",
+RELEASE = ["duality.py", "tables_8850.py", "tables_anima.py", "tables_cm64.py", "tables_gs.py", "tables_hammond.py",
+           "tables_voices.py", "tables_voodoo.py", "tables_xg.py", "voodoo_banks.py", "requirements.txt", "LICENSE", "README.md",
            "CHANGELOG.md", ".gitignore", "docs/images"]
 
 

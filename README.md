@@ -12,6 +12,7 @@ Duality routes MIDI notes across one or more sound modules so you can treat seve
 | **Crucible** | Send the stream only to outputs tagged for that MIDI dialect |
 | **Voodoo** | Super-Munt-style GM on real MT-32 / CM-32L / CM-64 hardware |
 | **Anima** | Humanize + GS EFX + foley + SC-8850 / CM-64 tone colors (GM files on GS hardware) |
+| **Hammond** | Organ parts on a Hammond GM-1000 of their own: its Leslie, and drawbars chosen for the band |
 | **Player** | Plays MIDI files itself, including songs with more than 16 channels (one port per kind of synth) |
 | **Alchemy** | Experimental GS↔XG rewrite — **broken; do not rely on it** |
 
@@ -33,7 +34,7 @@ Built for musicians and retro-computing folks (DOS soundtracks, Sound Canvas, XG
 - Full panic / All Notes Off; **X** sends dialect resets to tagged outs and clears Anima locks
 
 ### Crucible (format-aware routing)
-- Optional **output** tags: what each device can accept (`gs`, `xg`, `gm`, `gm2`, `mt32`, `cm32`, `cm64`, plus `gs+gm2`, …; model names such as `8850`, `88pro`, `55`, `scva` work too)
+- Optional **output** tags: what each device can accept (`gs`, `xg`, `gm`, `gm2`, `mt32`, `cm32`, `cm64`, `hammond`, `gm1000`, plus `gs+gm2`, …; model names such as `8850`, `88pro`, `55`, `scva` work too)
 - **Input / stream format** (what the feed *is*): SysEx detect, `--input-format`, or hotkeys — not the same as output tags
 - Affinity: notes and SysEx go to compatible ports
 - Unknown input → GM-family ports only (**pure MT-32 excluded** until the stream is MT-32)
@@ -80,6 +81,12 @@ Built for musicians and retro-computing folks (DOS soundtracks, Sound Canvas, XG
 - Same path as live input, so routing, Crucible, Voodoo, Anima and `--record` all apply; `--input` is optional with `--play`, and when given, live input keeps playing alongside the songs
 - Reads what an outside player keeps to itself: the tempo map, every SysEx, and each track's MIDI Port marker (FF 21)
 - Hotkeys: **Space** pause / play, **N** next, **Z** back (start of the song, or the one before), **T** stop; the panel shows song, time and ports
+
+### Hammond GM-1000 (organ + Leslie)
+- Tag the unit `:hammond` and it plays the song's drawbar, percussive and rock organ parts (GM 17–19), and nothing else: like an extra Rotary insert that costs the other units nothing. `:gm1000` is the same unit playing its share of the other parts too
+- Its Leslie turns slowly and the mod wheel is the lever; with Anima it also spins up on a chord the playing rests on
+- With Anima the drawbars are chosen by the band (rock, jazz, soul, pop, orchestra), by how the part is played (a line, short chords, sustained chords, a bass) and by the seed, and change between phrases
+- See [Hammond notes](#hammond-notes)
 
 ### More than 16 channels: multi-port songs
 - A song whose tracks use more than one MIDI port (32, 48 or 64 channels, like Roland's SC-8850 demo "Space Flight") plays each port on units of its own, so port B's instruments never land on port A's units
@@ -165,6 +172,7 @@ Files:
 | `tables_cm64.py` | CM-64 PCM tones and the GM → LA / PCM / layer picks for Voodoo |
 | `tables_8850.py` | SC-8850 CC00 + map + CM-64 variation tables, Anima's tone weights (`ANIMA_TONE_PREFS`) and tone traits |
 | `tables_voices.py` | SC-8850 voices per tone (poly accounting) |
+| `tables_hammond.py` | Hammond GM-1000: drawbar tones, voices, Leslie, and the registrations per band style |
 | `tables_voodoo.py` / `voodoo_banks.py` | MT-TO-GM / KQ6 SysEx |
 
 Branches: `main` holds the releases; `dev` is where Duality is developed (it also carries the offline regression suite and the tools that generate the tables).
@@ -229,6 +237,14 @@ python duality.py --input duality \
   --poly 32 32 32 32 --crucible --crucible-gm-wide --anima-game --log --record
 ```
 
+### Organ parts on a Hammond GM-1000
+```bash
+python duality.py --play "C:\MIDI\Rock" --outs "SC-8850 A:8850" "SC-8850 B:8850" "GM-1000:hammond" --anima
+
+# a keyboard straight into the Hammond: the mod wheel is the Leslie's lever
+python duality.py --input "My Keyboard" --outs "GM-1000:hammond"
+```
+
 ### Voodoo on two MT-32s (hardware GM)
 ```bash
 python duality.py --input duality \
@@ -268,8 +284,8 @@ Omit `--outs` for interactive pick (2 ports by default; 1 allowed with `--alchem
 | `--input` | MIDI input port (partial name ok). Optional with `--play` |
 | `--play FILE…` | Play MIDI files / folders / wildcards through Duality (a playlist). Hotkeys **Space N Z T** |
 | `--play-loop` | With `--play`: start the playlist again after its last song |
-| `--outs` | `Name` or `Name:tag` or `Name:tag+tag` (`gs`, `xg`, `gm`, `gm2`, `mt32` / `mt`, `cm32` / `cm-32` / `cm`, `cm64` / `cm-64`, model names like `8850`) |
-| `--poly` | One limit for all, or one per port |
+| `--outs` | `Name` or `Name:tag` or `Name:tag+tag` (`gs`, `xg`, `gm`, `gm2`, `mt32` / `mt`, `cm32` / `cm-32` / `cm`, `cm64` / `cm-64`, `hammond`, `gm1000`, model names like `8850`) |
+| `--poly` | One limit for all, or one per port. A `hammond` / `gm1000` port counts its own 32 voices unless every port has a value |
 | `--sync-delay` | Per-port delay in ms. Negatives = relative. ±500 max. `0` = fast path |
 | `--mode` | `balance` (default) or `rr` |
 | `--chord-ms` | Chord window in ms (default 30) |
@@ -339,6 +355,7 @@ While running:
 - Total / Peak / Util; Drops, Steals, Filtered
 - Per-channel voices, Volume, Pan, Mod, Pitch
 - Last chord, last activity, status + rolling history
+- Under a Hammond's meter: where its Leslie is (`slow`, `fast…` while it spins up) and each organ part's drawbars
 - With `--play`: a **Player** row (▶ / ⏸ / ■, song n of N, name, time / length, the ports a song uses)
 - Format badge (`[GS]`, `[GS*]`), Crucible / Voodoo / Anima / SCPOP
 - Activity pulse and decoded SysEx
@@ -461,6 +478,22 @@ Think “Super Munt GM,” but on hardware. `--voodoo` or **M** while the input 
 - Real MT-32 SysEx in the stream drops Voodoo and returns to normal MT-32 routing.
 - Drum kits: ch10 program 49 loads the Orchestra kit and every other kit program (Room, Power, Brush, Jazz, TR-808 …) the Standard kit. A kit change that lands on the kit already loaded sends nothing and holds no input back.
 - A GM or GM2 System On keeps Voodoo running: the bank stays loaded, nothing is resent. A GS or XG reset still leaves Voodoo unless the format is locked (**L**).
+
+---
+
+## Hammond notes
+
+The Hammond GM-1000 (1994) is a General MIDI module with 32 Hammond organ tones and a Leslie simulation. Tag its output `:hammond`: a plain Hammond for the song's organ parts. Tag it `:gm1000` and it also plays other parts like a `gm` output.
+
+- **What goes there**: channels on GM 17 (Drawbar Organ), 18 (Percussive Organ) and 19 (Rock Organ), whatever the song's format. Church, reed and other organs stay on the other units, and so does everything else; a drum part, an XG effect bank or an MT-32 program with one of these numbers does not count. If the unit drops out, the organ plays on the other units until it is back. A 16-channel song and a song on several ports both work: the unit joins the port that plays the most organ, or the one that asks for it (`duality: hammond`, or `duality: hammond, 8850` for a Hammond if there is one).
+- **The Leslie**: it starts on slow. The mod wheel (CC1) of an organ part is its lever, not vibrato: up (64 and more) is fast, back down is slow. The unit's own slow / fast switch glides for 5–6 seconds, so Duality turns the rotor itself: about 1.4 s up and 2 s down. With **Anima** and the wheel at rest, a chord the playing rests on flips it: one that is long for this part, or the last one before a rest. Rock, soul and pop parts sometimes rest on fast instead (by the seed), and then a held chord brings it down.
+- **The drawbars**: without Anima, the unit's own Drawbar, Percussive or Rock Organ, as the song asks. With Anima, Duality picks from the unit's 27 drawbar settings. It looks at the other instruments and the drum kit, and at whether the off-beats swing (the player knows the whole song; live, it is what was heard in the last half minute); at how the part is played; and at the seed. A part keeps one setting per way of playing, like an organist's presets, and a change waits for a rest. **X** rolls other ones, **S** keeps them. Percussive Organ parts keep their percussion, which strikes once per detached note or chord, as on a real Hammond.
+- **Voices**: 32. A drawbar note takes one, a percussion or rock organ note two; Duality counts them that way.
+- **What Duality translates**: resets (the unit has its own), master volume, reverb type, GS part level, pan, reverb send and key shift, and half-pedal values (the unit holds from 1 up). Roland and Yamaha SysEx, chorus sends and the clock stay off its cable, and its own SysEx keeps the 40 ms the manual asks for.
+- **A keyboard and nothing else**: with the Hammond as the only output, a channel that never sent a program change plays the organ.
+- A song written for the GM-1000 (one with the unit's own SysEx, `F0 55 …`) plays there whole and untouched.
+
+`tables_hammond.py` holds the tones and the registrations per style; they are easy to change to taste.
 
 ---
 
