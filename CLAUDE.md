@@ -14,7 +14,7 @@
 - **Keep the scratchpad lean**: the whole scratchpad is backed up to Gitea. Don't rebuild songs or copy test files or
   published pages into it just to check them; work on what the task needs.
 
-## Next up (2026-11-24; keep this list current)
+## Next up (2026-12-31; keep this list current)
 
 Done since the release (dev, 2026-10-18): 1.0.001 the Brass sfz `slow` trait; 1.0.002 the user's EFX picks for
 strings (Reverb, Gate Reverb x1/2, 3D Delay x1/4) and reeds & pipes (Reverb, Gate Reverb, Space D / Stereo Delay /
@@ -46,6 +46,18 @@ republish that page, send the zip.
    cue names, briefs or the user's quotes, in files, commit messages or pull requests. What they are, what is done,
    what is next and how to get any other repo they need: duality-workdata `songs/NOTES.md`, "Next up". When the
    user asks for songs or says "continue" on them, read that first; handoff notes for them go there, not here.
+- **Hammond GM-1000 port** (the user, 2026-12-31: "it does have an official Hammond Leslie simulation that we could make
+  duality take advantage of if we tag it as its own port"; then "Test file first"): the listening test is sent
+  (`gm1000_test.mid`, from duality-workdata `songs/make_gm1000_test.py`); wait for what they hear, then build. The plan as
+  proposed: a tag `:hammond` / `:gm1000` for `--outs` (and a song's `duality: hammond, 8850`); drawbar / percussive / rock organ parts
+  (GM 17-19) play there and nothing else does, so the other units keep those voices and Anima spends no insert on
+  `organ_rotary`; the Leslie: CC1 as its lever (not sent on as vibrato), a held chord flips it as ANIMA_ROTARY_HOLD_SEC does
+  now; a drawbar setting picked like a tone. Extras, only if picked: the do-re-mi choir in the song's key, a spoken count-in.
+  From its manual (the scan is in the backup's uploads; tables in the test's generator): 32 voices, starred tones take 2 (of
+  32 organs only Organ 1p, 2p, Rock Organ and the two detuned ones); SysEx is GS DT1 under ID 55 (F0 55 10 42 12 ..., the same
+  checksum and addresses), one parameter a message, 40 ms apart, 50 ms after a reset; GM System On turns bank select and NRPN
+  off, 40 00 7F 00 turns them on; the Leslie is the one chorus: 40 01 38 = 02 slow / 03 fast (it ramps by itself), level 40 01 3A
+  and the part's CC93 at 127, speed 40 01 3D 0-37; variation = CC0 with CC32 0; the memory is battery-backed.
 1. **Songs: the other public-domain medleys** (the user, 2026-10-17: "take note of these learnings and work on the
    other medleys now"; Bald Mountain came first, then these): Jazz Age, Shanties & Folk, Bolero Ladder get the
    Halloween / Mars treatment. Details, sources and what needs the user's PDFs: duality-workdata `songs/NOTES.md`,
