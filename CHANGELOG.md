@@ -4,9 +4,11 @@
 
 - With two or more units, a song's settings reach them again after a reset. Duality keeps a controller back when a
   unit already has that value, and it went on doing so after a GS, GM, XG or MT-32 reset had put the unit back to its
-  defaults: a song whose volumes, pans, expression, reverb or chorus equalled those of the song before it (the same
-  song played again or looped, game cues made from one template) played those parts at volume 100, pan centre and
-  full expression. The same after Reset All Controllers (CC121) and after a part's level or pan set by SysEx.
+  defaults: a 16-channel song that begins with a reset, and whose volumes, pans, expression, reverb or chorus equalled
+  those of the song before it (or its own, played again or looped), played those parts at volume 100, pan centre and
+  full expression. The same after Reset All Controllers (CC121) and after a part's level or pan set by SysEx. Songs on
+  several ports were not affected.
+- `--alchemy` without `--outs` asks for its one output again instead of stopping with an error.
 
 - **Hammond GM-1000**: tag its output `:hammond` and it plays the song's drawbar, percussive and rock organ parts
   (GM 17-19), and only those, through its own Leslie, so Anima spends no insert on the organ; `:gm1000` lets it play

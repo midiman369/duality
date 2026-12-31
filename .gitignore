@@ -219,6 +219,8 @@ __marimo__/
 
 # Test songs stay local (copyright): tests/README.md
 tests/midi/*.mid
+# ... and anything in a folder of its own there
+tests/midi/*/
 tests/midi/*.MID
 tests/midi/*.zip
 tests/midi/*.txt

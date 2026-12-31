@@ -38,7 +38,9 @@ LESLIE_HOLD_MAX = 4.0
 LESLIE_HOLD_PLAN = 1.2       # the file player, which knows how long it will last: at least this
 LESLIE_LAST_REST = 2.0       # ... and the last chord before a rest this long needs only its usual length
 LESLIE_HOLD_WHEN = (0.35, 0.25, 1.0)   # it flips after a quarter of the chord, 0.35 s at least and 1 s at most
-LESLIE_AROUND = 12.0         # seconds before and after that count as around it
+LESLIE_AROUND = 12.0         # seconds before and after that count as around it ...
+LESLIE_NEAREST = 6           # ... and of those the nearest chords or notes
+LESLIE_LINGER = 1.0          # after such a chord the lever stays until the next note, or this long
 LESLIE_AGAIN = 6.0           # seconds between one flip's end and the next chord that may cause one
 
 # --- When the drawbars may change ---------------------------------------------------------------------------------
@@ -194,9 +196,12 @@ def _strikes(notes) -> list:
     return strikes
 
 
-def hammond_usual(notes) -> float:
-    """The usual (median) length of a part's chords and single notes; 0 with none."""
-    holds = sorted(max(d for d, _k in keys) for _on, keys in _strikes(notes))
+def hammond_usual(notes, nearest: int = 0) -> float:
+    """The usual (median) length of a part's chords and single notes, of the first `nearest` of them (the last,
+    if negative; all with 0); 0 with none."""
+    strikes = _strikes(notes)
+    strikes = strikes[:nearest] if nearest > 0 else strikes[nearest:]
+    holds = sorted(max(d for d, _k in keys) for _on, keys in strikes)
     return holds[len(holds) // 2] if holds else 0.0
 
 

@@ -13,7 +13,7 @@ checksum, 40 ms apart; nothing within 50 ms after a reset; no wheel, clock or fo
      the GS unit spends no insert on the organ and doubles nothing
   8. the player: a line, a rest, long chords: the drawbars change in the rest; the long chord flips the lever early
   9. a multi-port song: the unit joins the port with the organ and comes back; "duality: hammond" asks for it
- 10. a song in the unit's own SysEx plays there whole and untouched, until the next reset
+ 10. a song in the unit's own SysEx plays there whole, its settings untranslated, until the next reset
  11. gm1000: shares the other parts, with the tones and kits it has; the Leslie starts with the first organ part
  12. alone, a keyboard that sends no program plays the organ; offline, the organ plays on the other unit
 """
@@ -285,7 +285,7 @@ def band(style, seed, held=0.0):
         wait(d, 0.01)
     wait(d, 7.0)
     if held:
-        on(d, 0, 48, 55, 60, 64); wait(d, held); off(d, 0, 48, 55, 60, 64); wait(d, 0.5)
+        on(d, 0, 48, 55, 60, 64); wait(d, held); off(d, 0, 48, 55, 60, 64); d.let_go = CLOCK[0] - 1000; wait(d, 2.0)
     return d
 
 
@@ -301,8 +301,10 @@ picks = {band("rock", s)._ham[1].name[0] for s in range(6)}
 check(len(picks) >= 2, f"other seeds, other drawbars ({len(picks)} of 6)")
 seed = next(s for s in range(50) if H.hammond_rest("jazz", True, s) == "slow" and H.hammond_rest("jazz", False, s) == "slow")
 d = band("jazz", seed, held=2.6)
-unit = [v for t, a, v in params(1) if a == (1, 0x3D)]
-check(max(unit) == 37 and unit[-1] < 37, "a held chord spins the Leslie up, letting go brings it down")
+unit = [(t, v) for t, a, v in params(1) if a == (1, 0x3D)]
+check(max(v for t, v in unit) == 37, "a held chord spins the Leslie up")
+fall = [t for t, v in unit if t > d.let_go]
+check(fall and 0.95 <= fall[0] - d.let_go <= 1.2, "it stays up for a second after the chord, then comes down")
 organ_fx = [m for t, i, m in REC if i == 0 and m.type == "sysex" and list(m.data[4:7]) == [0x40, 0x41, 0x22] and m.data[7]]
 check(not organ_fx, "the SC-8850 spends no insert on the organ")
 check(not [n for n in notes(0) if n[0] == 0], "and doubles none of its notes")

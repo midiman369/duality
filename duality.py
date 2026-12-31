@@ -138,7 +138,7 @@ Hammond GM-1000 (1.0.013)
     the part is played and the seed; set between phrases, one per way of playing
   • 32 voices (percussion and rock organ take two a note); its SysEx 40 ms apart; resets, master volume,
     reverb type, part level / pan / key shift and half pedals translated, nothing else on its cable
-  • A song with the unit's own SysEx (F0 55 ...) plays there whole and untouched
+  • A song with the unit's own SysEx (F0 55 ...) plays there whole, with its own tones and settings
 
 Record / log / panel
   • --record / W: type-1 SMF per IN and OUT (Ch1–Ch16 + SysEx) → recordings/
@@ -496,7 +496,8 @@ from tables_hammond import (
     HAMMOND_PROGS, HAMMOND_RATE, HAMMOND_RESET, HAMMOND_RESET_WAIT, HAMMOND_REST_LIVE, HAMMOND_REST_PLAN,
     HAMMOND_SETTLE, HAMMOND_STYLE_LEAD, HAMMOND_TAGS, HAMMOND_TONES, LESLIE_AGAIN, LESLIE_AROUND,
     LESLIE_DOWN_SEC, LESLIE_HANDS_SEC, LESLIE_HOLD_MAX, LESLIE_HOLD_OVER, LESLIE_HOLD_PLAN, LESLIE_HOLD_SEC,
-    LESLIE_HOLD_WHEN, LESLIE_LAST_REST, LESLIE_OFF, LESLIE_ON, LESLIE_SPEED, LESLIE_UP_SEC, gm1000_kit, gm1000_tone,
+    LESLIE_HOLD_WHEN, LESLIE_LAST_REST, LESLIE_LINGER, LESLIE_NEAREST, LESLIE_OFF, LESLIE_ON, LESLIE_SPEED,
+    LESLIE_UP_SEC, gm1000_kit, gm1000_tone,
     hammond_alone, hammond_label, hammond_pick, hammond_rest, hammond_role, hammond_style, hammond_thick,
     hammond_usual,
 )
@@ -1672,7 +1673,7 @@ class HammondUnit:
         self.r, self.port = router, port
 
     def go_native(self) -> None:
-        """The song writes the unit's own SysEx, so it knows what it plays on: everything passes untouched."""
+        """The song writes the unit's own SysEx, so it knows what it plays on: every part goes there, untranslated."""
         if self.native:
             return
         self.new_song()
@@ -1683,7 +1684,7 @@ class HammondUnit:
 
     def new_song(self) -> None:
         """Forget the song: its lever, its parts and how they play. What the unit is set to stays known."""
-        self.native = False                 # the song speaks the unit's own SysEx: everything passes untouched
+        self.native = False                 # the song speaks the unit's own SysEx: everything passes as it is
         self.hands = None                   # the wheel has the lever: "fast" / "slow"
         self.hands_t = 0.0
         self.goal = "slow"                  # where the lever is
@@ -1701,6 +1702,7 @@ class HammondUnit:
         self.leaning = (float("-inf"), float("inf"))    # the newest strike, and when it flips the lever
         self.leant = False                  # the lever is flipped for a held chord ...
         self.leant_t = float("-inf")        # ... and when one last ended
+        self.keys_t = float("-inf")         # when an organ key was last seen down
 
     # --- the wire ------------------------------------------------------------------------------
     def _out(self, msg) -> None:
@@ -1987,10 +1989,15 @@ class HammondUnit:
         self.hands_t = now
 
     def _lean(self, now: float) -> bool:
-        """Does the playing rest on a chord to lean on: long for this part, or the last before a rest?"""
+        """Does the playing rest on a chord to lean on: long for this part, or the last before a rest? Once let go
+        it still counts until the next note: a player turns the lever back with the next phrase."""
         parts = [ch for ch in self.name if self.on.get(ch) and self.role.get(ch) != "bass"]
-        if not parts:
+        if parts:
+            self.keys_t = now
+        elif not self.leant or now - self.keys_t >= LESLIE_LINGER:
             return False
+        else:
+            return True
         struck = max(self.last[ch] for ch in parts)
         if struck != self.leaning[0]:       # a new strike: judge it once
             again = struck - self.leant_t >= LESLIE_AGAIN
@@ -2002,14 +2009,15 @@ class HammondUnit:
         song = self.r._hammond_song()
         if song is None:
             usual = max(hammond_usual([(on, off, key) for on, off, key in self.hist[ch]
-                                       if off is not None and now - on < LESLIE_AROUND]) for ch in parts)
+                                       if off is not None and now - on < LESLIE_AROUND], -LESLIE_NEAREST) for ch in parts)
             return min(LESLIE_HOLD_MAX, max(LESLIE_HOLD_SEC, LESLIE_HOLD_OVER * usual))
         sg, t, port = song
         at = t - (now - struck)             # the strike, in song time
         nexts = [n for n in (sg.next_on(port, ch, at + 0.05) for ch in parts) if n is not None]
         ends = max(sg.sounding_until(port, ch, t) for ch in parts)
-        usual = max(max(hammond_usual(sg.notes_between(port, ch, at - LESLIE_AROUND, at - 0.05)[-24:]),
-                        hammond_usual(sg.notes_between(port, ch, at + 0.05, at + LESLIE_AROUND)[:24])) for ch in parts)
+        usual = max(max(hammond_usual(sg.notes_between(port, ch, at - LESLIE_AROUND, at - 0.05), -LESLIE_NEAREST),
+                        hammond_usual(sg.notes_between(port, ch, at + 0.05, at + LESLIE_AROUND), LESLIE_NEAREST))
+                    for ch in parts)
         last = not nexts or min(nexts) - ends >= LESLIE_LAST_REST
         whole = min(nexts + [ends]) - at
         if whole < max(LESLIE_HOLD_PLAN, usual * (0.9 if last else LESLIE_HOLD_OVER)):
@@ -14522,7 +14530,7 @@ def main():
             sys.exit(1)
     else:
         # Interactive – default to 2 ports (or 1 when Alchemy-only)
-        n_pick = min_ports if args.alchemy else 2
+        n_pick = 1 if args.alchemy else 2
         console.print(f"\n[cyan]No --outs provided → interactive setup for {n_pick} port(s)[/]")
         out_names = []
         for i in range(n_pick):

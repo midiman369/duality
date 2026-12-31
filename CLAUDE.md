@@ -3,7 +3,7 @@
 ## Start here (every new session)
 
 - **What this is**: Duality, the user's multi-device MIDI router (`duality.py` + `tables_*.py`). 1.0.0 is released on
-  `main`; development continues on `dev` (now 1.0.012; the next build is 1.0.013). Songs are not in this repo (see "Songs" below).
+  `main`; development continues on `dev` (now 1.0.014; the next build is 1.0.015). Songs are not in this repo (see "Songs" below).
 - **Branch**: work on `dev` (`git checkout dev`). A cloud session may start on an auto-named `claude/...` branch:
   switch to `dev` and confirm with the user before the first push; never push to `main` (releases go by pull request).
 - **What we are doing**: the "Next up" list below. When the user says "continue" or names something loosely ("the
@@ -38,7 +38,14 @@ units 2-6; `tests/scpop_test.py`, `SONG=bach` for the file); 1.0.012 Anima's mal
 (ANIMA_MALLET_ROLL_VEL 0.90, every other stroke x ROLL_HAND 0.94, ROLL_TAPER on the last two; they used to fade like
 the doubles and triplets, 68 % x0.88 a stroke, and as each stroke re-strikes the held key a soft, sparse xylophone
 line sounded choked; `tests/mallet_test.py` checks a roll's level; every song replayed old vs new: 81 of 106
-identical, the other 25 differ only in louder roll strokes at the same time, unit and note). All three picker pages were rebuilt from the tables that day (they matched; `CHANGELOG.md`
+identical, the other 25 differ only in louder roll strokes at the same time, unit and note); 1.0.013 the Hammond
+GM-1000 output (below); 1.0.014 the repeat filter forgets after a reset, CC121 or a part's level by SysEx
+(`_filter_forget`, `_sysex_undoes`; `tests/reset_filter_test.py`): with two or more units, a 16-channel song that begins with
+a reset and whose volumes, pans, expression or sends equalled those of the song before it (or its own, played again)
+had played at the units' defaults (the funk test's second play: 61 settings on 22 parts). Multi-port songs were never
+affected (their lanes start fresh). Anima's own CC sends deliberately stay out of the filter: the bass sub's softer
+CC7 must survive the file's repeats. Every song replayed 1.0.012 vs 1.0.014 without a Hammond: 164 of 166 identical, the
+other two get settings after a reset inside the song (BWV 565: 40, Rose in the Gun Sight: 4). All three picker pages were rebuilt from the tables that day (they matched; `CHANGELOG.md`
 "Unreleased" collects these for 1.1.0). After a picker change: pull its database, apply, bump, test, rebuild and
 republish that page, send the zip.
 
@@ -47,18 +54,21 @@ republish that page, send the zip.
    cue names, briefs or the user's quotes, in files, commit messages or pull requests. What they are, what is done,
    what is next and how to get any other repo they need: duality-workdata `songs/NOTES.md`, "Next up". When the
    user asks for songs or says "continue" on them, read that first; handoff notes for them go there, not here.
-- **Hammond GM-1000 port** (the user, 2026-12-31: "it does have an official Hammond Leslie simulation that we could make
-  duality take advantage of if we tag it as its own port"; then "Test file first"): the listening test is sent
-  (`gm1000_test.mid`, from duality-workdata `songs/make_gm1000_test.py`); wait for what they hear, then build. The plan as
-  proposed: a tag `:hammond` / `:gm1000` for `--outs` (and a song's `duality: hammond, 8850`); drawbar / percussive / rock organ parts
-  (GM 17-19) play there and nothing else does, so the other units keep those voices and Anima spends no insert on
-  `organ_rotary`; the Leslie: CC1 as its lever (not sent on as vibrato), a held chord flips it as ANIMA_ROTARY_HOLD_SEC does
-  now; a drawbar setting picked like a tone. Extras, only if picked: the do-re-mi choir in the song's key, a spoken count-in.
-  From its manual (the scan is in the backup's uploads; tables in the test's generator): 32 voices, starred tones take 2 (of
-  32 organs only Organ 1p, 2p, Rock Organ and the two detuned ones); SysEx is GS DT1 under ID 55 (F0 55 10 42 12 ..., the same
-  checksum and addresses), one parameter a message, 40 ms apart, 50 ms after a reset; GM System On turns bank select and NRPN
-  off, 40 00 7F 00 turns them on; the Leslie is the one chorus: 40 01 38 = 02 slow / 03 fast (it ramps by itself), level 40 01 3A
-  and the part's CC93 at 127, speed 40 01 3D 0-37; variation = CC0 with CC32 0; the memory is battery-backed.
+- **Hammond GM-1000** (the user's unit; built 2026-12-31 as 1.0.013 after their listening test, README "Hammond notes"): `--outs`
+  tag `:hammond` = organ parts (GM 17-19) and nothing else ("treat the unit only as a Hammond almost like a free Organ
+  Multi"), `:gm1000` = the other parts too. **Waiting for what they hear** in the five clips sent with it (private
+  `songs/make_hammond_demo.py`) and then tune, all in `tables_hammond.py`: `HAMMOND_POOLS` (drawbars per band style and way of
+  playing), `HAMMOND_BAND` (what makes a band rock / jazz / soul / pop / orchestra), `LESLIE_UP_SEC` / `LESLIE_DOWN_SEC` (1.4 / 2.0 s on
+  Duality's own ramp; the unit's own switch, `40 01 38` = 02 / 03, takes 5-6 s), `LESLIE_HOLD_*` (which chords flip the lever),
+  `HAMMOND_LESLIE` (where it rests; "stop" works but no style uses it). If they like it: a picker page for the drawbars like the
+  tone picker. Ideas not asked for yet: the do-re-mi choir in the song's key, a spoken count-in, faster Leslie in a loud chorus.
+  How it works: `HammondUnit` (one per unit; a multi-port song's lane gets its router's object, `attach`) sits behind
+  `_safe_out_send` (`_out_send` is the raw send) and drops or translates what the unit does not know; the router's side is `_hammond_*`
+  (`_hammond_port(ch)` says where an organ part plays; Anima's families, ghosts, foley and harmony step aside for it);
+  `PlayerSong.band` / `phrase` / `sounding_until` / `swing` are its ear (built in the loader thread, `index_parts`). Tests:
+  `tests/hammond_test.py` (rules() holds every byte the unit gets against its manual). Traps from the manual: hold pedal on from
+  value 1; a program change only takes new notes; GM System On switches bank select off (so songs' resets become its own Full
+  Parameter Reset); SysEx only under ID 55, 40 ms apart, 50 ms after a reset.
 1. **Songs: the other public-domain medleys** (the user, 2026-10-17: "take note of these learnings and work on the
    other medleys now"; Bald Mountain came first, then these): Jazz Age, Shanties & Folk, Bolero Ladder get the
    Halloween / Mars treatment. Details, sources and what needs the user's PDFs: duality-workdata `songs/NOTES.md`,
