@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-VERSION = "1.0.013"
+VERSION = "1.0.014"
 
 
 """
@@ -147,7 +147,7 @@ Record / log / panel
   • Live meters, channel grid, Recent history, format badge, decoded SysEx
 
 Other
-  • Redundant CC filter; --sync-delay (negatives relative; 0 = fast path)
+  • Redundant CC filter (it forgets a unit's values when a reset does); --sync-delay (negatives relative; 0 = fast path)
   • Reconnect dropped outs by name (does not re-program the synth)
   • Alchemy BROKEN/EXPERIMENTAL (--alchemy / --alchemy-all)
   • Developed and tested on Windows. MIDI I/O via python-rtmidi
@@ -3646,6 +3646,9 @@ class Duality:
             return True
 
         if msg.type == "control_change":
+            if msg.control == 121:
+                # Reset All Controllers: the unit's expression, wheel, pedals and bend are at rest again
+                self._filter_forget(port_idx, msg.channel)
             # Always send Bank Select, mode, and RPN/NRPN data entry
             if msg.control in (0, 32, 6, 38, 96, 97, 98, 99, 100, 101,
                                120, 121, 122, 123, 124, 125, 126, 127):
@@ -3679,6 +3682,32 @@ class Duality:
 
         # Default: send it
         return True
+
+    def _filter_forget(self, port: int | None = None, ch: int | None = None) -> None:
+        """The repeat filter forgets a unit (or all of them), or one channel of it: what it last sent there no
+        longer holds, so the next value goes out even if it is the same (1.0.014)."""
+        self.last_sent = {k: v for k, v in self.last_sent.items()
+                          if port is not None and k[0] != port or ch is not None and k[1] != ch}
+
+    @staticmethod
+    def _sysex_undoes(data) -> tuple | None:
+        """What a SysEx resets or sets behind the controllers' back: ("all", None) for a reset or a bulk dump,
+        ("part", GS part block) or ("channel", n) for one part's own parameters; None for anything else."""
+        d = list(data or [])
+        if len(d) >= 4 and d[0] == 0x7E and d[2] == 0x09:
+            return "all", None                                      # GM / GM2 System On, GM Off
+        if len(d) >= 7 and d[0] == 0x41 and d[2] == 0x42 and d[3] == 0x12:
+            if d[4] in (0x40, 0x00) and d[5] == 0x00 and d[6] == 0x7F or d[4] == 0x48:
+                return "all", None                                  # GS Reset, system mode set, bulk dump
+            if d[4] == 0x40 and d[5] & 0x70 == 0x10:
+                return "part", d[5]
+        if len(d) >= 5 and d[0] == 0x41 and d[2] == 0x16 and d[3] == 0x12 and d[4] == 0x7F:
+            return "all", None                                      # MT-32 / CM all parameters reset
+        if len(d) >= 6 and d[0] == 0x43 and d[2] == 0x4C and d[3] == 0x00 and d[4] == 0x00 and d[5] in (0x7E, 0x7F):
+            return "all", None                                      # XG System On, XG all parameter reset
+        if len(d) >= 5 and d[0] == 0x43 and d[2] == 0x4C and d[3] == 0x08:
+            return "channel", d[4] & 0x0F                           # an XG part
+        return None
 
     # ------------------------------------------------------------------
     def _try_reconnect_out(self, port: int, force: bool = False) -> bool:
@@ -9262,7 +9291,7 @@ class Duality:
 
     def _hammond_forget(self, port: int) -> None:
         """The unit was reset: the repeat filter knows nothing of it."""
-        self.last_sent = {k: v for k, v in self.last_sent.items() if k[0] != port}
+        self._filter_forget(port)
 
     def _hammond_say(self, text: str) -> None:
         self._log_line(f"HAMMOND  {text}")
@@ -12681,6 +12710,10 @@ class Duality:
                             self._send_routed(i, m)
                     else:
                         self._send_routed(i, msg)
+            undone = self._sysex_undoes(msg.data)
+            if undone is not None:
+                kind, n = undone
+                self._filter_forget(None, self._gs_part_channel(n) if kind == "part" else n)
             if n_gs:
                 self._anima_gs_map_home("GM On → GS Reset")
                 self._anima_feedback(

@@ -22,6 +22,7 @@ RUNS = [
     ("family spread + look-ahead", "spread_test.py", {}),
     ("tone traits", "tone_traits_test.py", {}),
     ("Hammond GM-1000", "hammond_test.py", {}),
+    ("repeat filter after a reset", "reset_filter_test.py", {}),
     ("CM-64 outs", "cm64_test.py", {}),
     ("CM-64 Voodoo PCM", "cm64_voodoo_test.py", {}),
     ("Anima on LA outs", "anima_la_test.py", {}),
