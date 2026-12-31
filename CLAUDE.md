@@ -10,7 +10,8 @@
   medleys", "the pickers"), match it to Next up; if it is still unclear, ask before doing anything.
 - **Earlier conversations**: every past session's messages are in the duality-workdata clone,
   `memory/<session>/user-requests.md` and `conversation.md` (get the clone with `python3 tools/backup_workdata.py
-  --clone`). Search them (e.g. `grep -n -i medley`) when the user refers to earlier work.
+  --clone`); a session that moved to a new container has `-2`, `-3` ... of each too, a stretch each. Search them all (e.g.
+  `grep -rn -i medley memory/`) when the user refers to earlier work.
 - **Keep the scratchpad lean**: the whole scratchpad is backed up to Gitea. Don't rebuild songs or copy test files or
   published pages into it just to check them; work on what the task needs.
 

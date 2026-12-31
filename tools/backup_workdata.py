@@ -20,6 +20,9 @@ What it copies (add and update only: nothing is ever deleted from the backup):
                                  plans/, tasks/, dev-commits.txt, SESSION.md
     tests-midi/, recordings/, logs/, checkout-ignored/.claude/   from the Duality checkout
     manifests/<session>.sha256   the checksum of every file this session's runs wrote
+A session that moves to a new container starts a new transcript file there, not the old one's continuation. Each such
+stretch keeps its own transcript-2/, -3/ ... and conversation-2.md, user-requests-2.md, compaction-summaries-2.md ... (the
+first has no number): search them all. None is written over (until 2026-12-31 the newest replaced the ones before it).
 Images, PDFs, zips and the transcript pieces go to Git LFS. A run stages only those folders (OWNED), so work in
 progress elsewhere in the clone (songs/, edited and committed by hand) is never swept into a backup commit.
 
@@ -217,9 +220,9 @@ class Run:
             self.manifest[rel] = h
 
     def tree(self, src_dir, rel_dir, only=None):
-        src_dir = Path(src_dir)
-        if not src_dir.is_dir():
+        if src_dir is None or not Path(src_dir).is_dir():      # not there (or not found): the rest still goes
             return
+        src_dir = Path(src_dir)
         for root, dirs, files in os.walk(src_dir):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
             for name in sorted(files):
@@ -230,9 +233,27 @@ class Run:
                     continue
                 self.put(p, f"{rel_dir}/{p.relative_to(src_dir).as_posix()}")
 
-    def transcript(self, src):
+    def stretch(self, src):
+        """Which of the session's stretches this transcript is: "" the first, "-2", "-3" ...: the one whose saved first piece
+        it still starts with (a transcript only grows), else the next free number."""
+        k = 1
+        while True:
+            suffix = "" if k == 1 else f"-{k}"
+            idx = self.clone / f"transcripts/{self.sid}/transcript{suffix}/index.json"
+            if not idx.exists():
+                return suffix
+            try:
+                p0 = json.loads(idx.read_text())["parts"][0]
+                with open(src, "rb") as f:
+                    if hashlib.sha256(f.read(p0["end"])).hexdigest() == p0["raw_sha256"]:
+                        return suffix
+            except (OSError, ValueError, KeyError, IndexError):
+                pass                             # (unreadable: leave it as it is)
+            k += 1
+
+    def transcript(self, src, suffix=""):
         """The transcript in pieces of complete lines (CHUNK bytes or so), each gzipped deterministically."""
-        rel_dir = f"transcripts/{self.sid}/transcript"
+        rel_dir = f"transcripts/{self.sid}/transcript{suffix}"
         out = self.clone / rel_dir
         idx_path = out / "index.json"
         try:
@@ -307,6 +328,9 @@ class Run:
 def session_paths(sid, transcript):
     home = Path.home()
     sp = sorted(glob.glob(f"/tmp/claude-*/*/{sid}/scratchpad"))
+    if not sp:                                   # since 2026-12: /tmp/claude-0/s/<a number>/scratchpad, one a container
+        sp = glob.glob("/tmp/claude-*/s/*/scratchpad")
+        sp = sp if len(sp) == 1 else []          # (several: whose is whose cannot be told)
     base = Path(sp[0]).parent if sp else None
     if not transcript:
         found = sorted(glob.glob(str(home / ".claude" / "projects" / "*" / f"{sid}.jsonl")))
@@ -338,7 +362,8 @@ def backup(sid, transcript, dry=False, echo=True):
     r.tree(REPO / "logs", "logs")
     r.tree(REPO / ".claude", "checkout-ignored/.claude", only={"settings.local.json"})
     if paths["transcript"] and paths["transcript"].exists():
-        r.transcript(paths["transcript"])
+        suffix = r.stretch(paths["transcript"])
+        r.transcript(paths["transcript"], suffix)
         with tempfile.TemporaryDirectory() as tmp:
             sys.path.insert(0, str(HERE))
             import transcript_memory
@@ -357,7 +382,9 @@ def backup(sid, transcript, dry=False, echo=True):
                 f"- backed up by tools/backup_workdata.py\n")
             for name in ("conversation.md", "user-requests.md", "compaction-summaries.md", "dev-commits.txt",
                          "SESSION.md"):
-                r.generated(Path(tmp, name), f"memory/{sid}/{name}")
+                stem, ext = name.rsplit(".", 1)
+                own = suffix if name not in ("dev-commits.txt", "SESSION.md") else ""
+                r.generated(Path(tmp, name), f"memory/{sid}/{stem}{own}.{ext}")
     r.finish()
     for s in r.skipped:
         log(f"left out: {s}", echo)
